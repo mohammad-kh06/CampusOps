@@ -9,6 +9,11 @@ const PORT = process.env.PORT || 3000;
 app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173" }));
 app.use(express.json());
 
+app.get("/", (req, res) => {
+  res.json({
+    message: "CampusOps API is running. Visit /api/health for status.",
+  });
+});
 // Health check (also verifies PostgreSQL connectivity without exposing secrets)
 app.get("/api/health", async (req, res) => {
   try {
