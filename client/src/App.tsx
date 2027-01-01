@@ -5,6 +5,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RequesterDashboardPage } from "./pages/RequesterDashboardPage";
 import { CoordinatorDashboardPage } from "./pages/CoordinatorDashboardPage";
+import { TechnicianDashboardPage } from "./pages/TechnicianDashboardPage";
 
 export default function App() {
   return (
@@ -33,7 +34,7 @@ export default function App() {
             path="/technician"
             element={
               <ProtectedRoute allowedRoles={["TECHNICIAN"]}>
-                <DashboardPage />
+                <TechnicianDashboardPage />
               </ProtectedRoute>
             }
           />

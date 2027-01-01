@@ -16,6 +16,13 @@ const ALLOWED_WO_STATUS = new Set([
   "CLOSED",
   "CANCELLED",
 ]);
+const ALLOWED_STEP_TYPES = new Set([
+  "INSPECTION",
+  "PART_APPROVAL",
+  "REQUESTER_CONFIRMATION",
+  "SAFETY_CHECK",
+  "OTHER",
+]);
 
 // GET /api/work-orders/technicians - active technicians with current workload
 router.get(
@@ -96,6 +103,207 @@ router.get(
     } catch (err) {
       console.error("Failed to load escalation alerts:", err.message);
       return res.status(500).json({ error: "Internal server error." });
+    }
+  },
+);
+
+// GET /api/work-orders/spare-parts - list spare parts inventory
+router.get(
+  "/spare-parts",
+  authenticate,
+  authorize("TECHNICIAN", "COORDINATOR", "MANAGER", "ADMIN"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT
+           part_id,
+           part_code,
+           part_name,
+           quantity_in_stock,
+           minimum_threshold,
+           updated_at
+         FROM spare_parts
+         ORDER BY part_name ASC`,
+      );
+
+      return res.json({ parts: result.rows });
+    } catch (err) {
+      console.error("Failed to load spare parts:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    }
+  },
+);
+
+// GET /api/work-orders/mine - technician profile and assigned work orders with steps & parts
+router.get("/mine", authenticate, authorize("TECHNICIAN"), async (req, res) => {
+  try {
+    const [techRes, woRes] = await Promise.all([
+      pool.query(
+        `SELECT skill, current_location, availability
+           FROM technicians
+           WHERE user_id = $1`,
+        [req.user.user_id],
+      ),
+      pool.query(
+        `SELECT
+             wo.work_order_id,
+             wo.work_order_code,
+             wo.request_id,
+             sr.request_code,
+             sr.issue_type,
+             sr.description,
+             sr.preferred_contact,
+             req_u.full_name AS requester_name,
+             cb.building_code,
+             cb.building_name,
+             r.room_number,
+             a.asset_name,
+             coord_u.full_name AS coordinator_name,
+             wo.urgency_level,
+             wo.status,
+             wo.due_date,
+             wo.repair_notes,
+             wo.created_at,
+             wo.updated_at,
+             wo.completed_at
+           FROM work_orders wo
+           JOIN service_requests sr ON sr.request_id = wo.request_id
+           JOIN users req_u ON req_u.user_id = sr.requester_id
+           JOIN rooms r ON r.room_id = sr.room_id
+           JOIN campus_buildings cb ON cb.building_id = r.building_id
+           LEFT JOIN assets a ON a.asset_id = sr.asset_id
+           JOIN users coord_u ON coord_u.user_id = wo.coordinator_id
+           WHERE wo.technician_id = $1
+           ORDER BY
+             CASE wo.status
+               WHEN 'IN_PROGRESS' THEN 1
+               WHEN 'ASSIGNED' THEN 2
+               WHEN 'PENDING_VERIFICATION' THEN 3
+               WHEN 'OPEN' THEN 4
+               WHEN 'CLOSED' THEN 5
+               ELSE 6
+             END,
+             CASE wo.urgency_level
+               WHEN 'SAFETY_CRITICAL' THEN 1
+               WHEN 'HIGH' THEN 2
+               WHEN 'MEDIUM' THEN 3
+               ELSE 4
+             END,
+             wo.created_at ASC`,
+        [req.user.user_id],
+      ),
+    ]);
+
+    const woRows = woRes.rows;
+    const stepsByWo = new Map();
+    const partsByWo = new Map();
+
+    if (woRows.length > 0) {
+      const woIds = woRows.map((row) => row.work_order_id);
+      const [stepsRes, usageRes] = await Promise.all([
+        pool.query(
+          `SELECT
+               step_id,
+               work_order_id,
+               step_type,
+               completion_status,
+               notes,
+               completed_at
+             FROM task_steps
+             WHERE work_order_id = ANY($1::uuid[])
+             ORDER BY step_id ASC`,
+          [woIds],
+        ),
+        pool.query(
+          `SELECT
+               pu.usage_id,
+               pu.work_order_id,
+               pu.part_id,
+               sp.part_code,
+               sp.part_name,
+               pu.quantity_reserved,
+               pu.quantity_used,
+               pu.needs_purchase_approval,
+               pu.updated_at
+             FROM part_usage pu
+             JOIN spare_parts sp ON sp.part_id = pu.part_id
+             WHERE pu.work_order_id = ANY($1::uuid[])
+             ORDER BY pu.updated_at DESC`,
+          [woIds],
+        ),
+      ]);
+
+      for (const step of stepsRes.rows) {
+        const list = stepsByWo.get(step.work_order_id) || [];
+        list.push(step);
+        stepsByWo.set(step.work_order_id, list);
+      }
+
+      for (const usage of usageRes.rows) {
+        const list = partsByWo.get(usage.work_order_id) || [];
+        list.push(usage);
+        partsByWo.set(usage.work_order_id, list);
+      }
+    }
+
+    const workOrders = woRows.map((wo) => ({
+      ...wo,
+      task_steps: stepsByWo.get(wo.work_order_id) || [],
+      part_usage: partsByWo.get(wo.work_order_id) || [],
+    }));
+
+    return res.json({
+      profile: techRes.rows[0] || null,
+      work_orders: workOrders,
+    });
+  } catch (err) {
+    console.error("Failed to load technician work orders:", err.message);
+    return res.status(500).json({ error: "Internal server error." });
+  }
+});
+
+// PATCH /api/work-orders/availability - technician toggles availability status
+router.patch(
+  "/availability",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { availability } = req.body || {};
+    if (typeof availability !== "boolean") {
+      return res.status(400).json({ error: "availability must be a boolean." });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const updateRes = await client.query(
+        `UPDATE technicians
+         SET availability = $1
+         WHERE user_id = $2
+         RETURNING skill, current_location, availability`,
+        [availability, req.user.user_id],
+      );
+
+      if (updateRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Technician profile not found." });
+      }
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'TECHNICIAN_AVAILABILITY_UPDATED', 'TECHNICIAN', $1, $2::jsonb)`,
+        [req.user.user_id, JSON.stringify({ availability })],
+      );
+
+      await client.query("COMMIT");
+      return res.json({ profile: updateRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to update availability:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
     }
   },
 );
@@ -473,6 +681,645 @@ router.patch(
     } catch (err) {
       await client.query("ROLLBACK");
       console.error("Failed to assign technician:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// PATCH /api/work-orders/:id/start - assigned technician starts work (ASSIGNED -> IN_PROGRESS)
+router.patch(
+  "/:id/start",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid work order ID." });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query(
+        `SELECT work_order_id, work_order_code, request_id, technician_id, status
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (existingRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const existing = existingRes.rows[0];
+      if (existing.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (existing.status !== "ASSIGNED") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Only ASSIGNED work orders can be started (current status: ${existing.status}).`,
+        });
+      }
+
+      const updateRes = await client.query(
+        `UPDATE work_orders
+         SET status = 'IN_PROGRESS', updated_at = NOW()
+         WHERE work_order_id = $1
+         RETURNING work_order_id, work_order_code, status, updated_at`,
+        [id],
+      );
+
+      await client.query(
+        `UPDATE service_requests
+         SET status = 'IN_PROGRESS', updated_at = NOW()
+         WHERE request_id = $1`,
+        [existing.request_id],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'WORK_ORDER_STARTED', 'WORK_ORDER', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          id,
+          JSON.stringify({ work_order_code: existing.work_order_code }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.json({ work_order: updateRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to start work order:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// PATCH /api/work-orders/:id/notes - save repair notes on assigned/in-progress work order
+router.patch(
+  "/:id/notes",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id } = req.params;
+    const { repair_notes: rawNotes } = req.body || {};
+
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid work order ID." });
+    }
+
+    if (typeof rawNotes !== "string" || rawNotes.length > 4000) {
+      return res.status(400).json({
+        error: "Repair notes must be a string up to 4000 characters.",
+      });
+    }
+
+    const repairNotes = rawNotes.trim();
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query(
+        `SELECT work_order_id, work_order_code, technician_id, status
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (existingRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const existing = existingRes.rows[0];
+      if (existing.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (!["ASSIGNED", "IN_PROGRESS"].includes(existing.status)) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Cannot edit repair notes when status is ${existing.status}.`,
+        });
+      }
+
+      const updateRes = await client.query(
+        `UPDATE work_orders
+         SET repair_notes = $1, updated_at = NOW()
+         WHERE work_order_id = $2
+         RETURNING work_order_id, work_order_code, repair_notes, updated_at`,
+        [repairNotes, id],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'REPAIR_NOTES_UPDATED', 'WORK_ORDER', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          id,
+          JSON.stringify({ work_order_code: existing.work_order_code }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.json({ work_order: updateRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to save repair notes:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// POST /api/work-orders/:id/steps - add a task checklist step
+router.post(
+  "/:id/steps",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id } = req.params;
+    const { step_type: stepType, notes: rawNotes } = req.body || {};
+
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid work order ID." });
+    }
+
+    if (typeof stepType !== "string" || !ALLOWED_STEP_TYPES.has(stepType)) {
+      return res.status(400).json({ error: "Invalid task step type." });
+    }
+
+    const notes =
+      typeof rawNotes === "string" && rawNotes.trim()
+        ? rawNotes.trim().slice(0, 1000)
+        : null;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query(
+        `SELECT work_order_id, work_order_code, technician_id, status
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (existingRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const existing = existingRes.rows[0];
+      if (existing.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (!["ASSIGNED", "IN_PROGRESS"].includes(existing.status)) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Cannot add task steps when status is ${existing.status}.`,
+        });
+      }
+
+      const insertRes = await client.query(
+        `INSERT INTO task_steps (work_order_id, step_type, completion_status, notes)
+         VALUES ($1, $2, FALSE, $3)
+         RETURNING step_id, work_order_id, step_type, completion_status, notes, completed_at`,
+        [id, stepType, notes],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'TASK_STEP_ADDED', 'WORK_ORDER', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          id,
+          JSON.stringify({
+            work_order_code: existing.work_order_code,
+            step_type: stepType,
+          }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.status(201).json({ step: insertRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to add task step:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// PATCH /api/work-orders/:id/steps/:stepId - toggle task step completion
+router.patch(
+  "/:id/steps/:stepId",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id, stepId } = req.params;
+    const { completion_status: completionStatus, notes: rawNotes } =
+      req.body || {};
+
+    if (!UUID_REGEX.test(id) || !UUID_REGEX.test(stepId)) {
+      return res.status(400).json({ error: "Invalid work order or step ID." });
+    }
+
+    if (typeof completionStatus !== "boolean") {
+      return res.status(400).json({
+        error: "completion_status must be a boolean.",
+      });
+    }
+
+    const hasNotes = typeof rawNotes === "string";
+    const normalizedNotes = hasNotes ? rawNotes.trim().slice(0, 1000) : null;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query(
+        `SELECT work_order_id, technician_id, status
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (existingRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const existing = existingRes.rows[0];
+      if (existing.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (!["ASSIGNED", "IN_PROGRESS"].includes(existing.status)) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Cannot update task steps when status is ${existing.status}.`,
+        });
+      }
+
+      const updateRes = await client.query(
+        `UPDATE task_steps
+         SET
+           completion_status = $1::boolean,
+           completed_at = CASE WHEN $1::boolean THEN NOW() ELSE NULL END,
+           notes = CASE WHEN $4::boolean THEN $5 ELSE notes END
+         WHERE step_id = $2 AND work_order_id = $3
+         RETURNING step_id, work_order_id, step_type, completion_status, notes, completed_at`,
+        [completionStatus, stepId, id, hasNotes, normalizedNotes],
+      );
+
+      if (updateRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Task step not found." });
+      }
+
+      await client.query("COMMIT");
+      return res.json({ step: updateRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to update task step:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// POST /api/work-orders/:id/parts - log spare part usage or request purchase approval on shortfall
+router.post(
+  "/:id/parts",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id } = req.params;
+    const { part_id: partId, quantity: rawQty } = req.body || {};
+
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid work order ID." });
+    }
+
+    if (typeof partId !== "string" || !UUID_REGEX.test(partId)) {
+      return res
+        .status(400)
+        .json({ error: "Please select a valid spare part." });
+    }
+
+    const quantity = Number(rawQty);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
+      return res.status(400).json({
+        error: "Quantity must be a whole number between 1 and 1000.",
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const woRes = await client.query(
+        `SELECT work_order_id, work_order_code, technician_id, status
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (woRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const wo = woRes.rows[0];
+      if (wo.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (wo.status !== "IN_PROGRESS") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Start the work order before logging spare parts.",
+        });
+      }
+
+      const partRes = await client.query(
+        `SELECT part_id, part_code, part_name, quantity_in_stock, minimum_threshold
+         FROM spare_parts
+         WHERE part_id = $1
+         FOR UPDATE`,
+        [partId],
+      );
+
+      if (partRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Spare part not found." });
+      }
+
+      const part = partRes.rows[0];
+
+      if (part.quantity_in_stock >= quantity) {
+        const newStock = part.quantity_in_stock - quantity;
+
+        await client.query(
+          `UPDATE spare_parts
+           SET quantity_in_stock = $1, updated_at = NOW()
+           WHERE part_id = $2`,
+          [newStock, partId],
+        );
+
+        const usageRes = await client.query(
+          `INSERT INTO part_usage
+             (work_order_id, part_id, quantity_reserved, quantity_used, needs_purchase_approval, updated_at)
+           VALUES ($1, $2, 0, $3, FALSE, NOW())
+           ON CONFLICT (work_order_id, part_id)
+           DO UPDATE SET
+             quantity_used = part_usage.quantity_used + EXCLUDED.quantity_used,
+             updated_at = NOW()
+           RETURNING usage_id, work_order_id, part_id, quantity_reserved, quantity_used, needs_purchase_approval, updated_at`,
+          [id, partId, quantity],
+        );
+
+        const lowStockAlert = newStock <= part.minimum_threshold;
+        if (lowStockAlert) {
+          const severity = newStock === 0 ? "HIGH" : "MEDIUM";
+          await client.query(
+            `INSERT INTO escalation_alerts (work_order_id, reason, severity)
+             VALUES ($1, $2, $3)`,
+            [
+              id,
+              `Low stock alert: ${part.part_name} (${part.part_code || "no code"}) dropped to ${newStock} (minimum: ${part.minimum_threshold}).`,
+              severity,
+            ],
+          );
+        }
+
+        await client.query(
+          `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+           VALUES ($1, 'PART_USED', 'WORK_ORDER', $2, $3::jsonb)`,
+          [
+            req.user.user_id,
+            id,
+            JSON.stringify({
+              work_order_code: wo.work_order_code,
+              part_code: part.part_code,
+              part_name: part.part_name,
+              quantity_used: quantity,
+              stock_after: newStock,
+            }),
+          ],
+        );
+
+        await client.query("COMMIT");
+        return res.status(201).json({
+          usage: {
+            ...usageRes.rows[0],
+            part_code: part.part_code,
+            part_name: part.part_name,
+          },
+          part_stock_after: newStock,
+          flagged_for_purchase: false,
+          low_stock_alert: lowStockAlert,
+        });
+      }
+
+      // Insufficient stock: reserve and flag for purchase approval without going negative
+      const usageRes = await client.query(
+        `INSERT INTO part_usage
+           (work_order_id, part_id, quantity_reserved, quantity_used, needs_purchase_approval, updated_at)
+         VALUES ($1, $2, $3, 0, TRUE, NOW())
+         ON CONFLICT (work_order_id, part_id)
+         DO UPDATE SET
+           quantity_reserved = part_usage.quantity_reserved + EXCLUDED.quantity_reserved,
+           needs_purchase_approval = TRUE,
+           updated_at = NOW()
+         RETURNING usage_id, work_order_id, part_id, quantity_reserved, quantity_used, needs_purchase_approval, updated_at`,
+        [id, partId, quantity],
+      );
+
+      await client.query(
+        `INSERT INTO escalation_alerts (work_order_id, reason, severity)
+         VALUES ($1, $2, 'MEDIUM')`,
+        [
+          id,
+          `Purchase approval needed for ${wo.work_order_code}: requested ${quantity}x ${part.part_name} (${part.quantity_in_stock} in stock).`,
+        ],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'PART_PURCHASE_APPROVAL_REQUESTED', 'WORK_ORDER', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          id,
+          JSON.stringify({
+            work_order_code: wo.work_order_code,
+            part_code: part.part_code,
+            part_name: part.part_name,
+            quantity_requested: quantity,
+            stock_available: part.quantity_in_stock,
+          }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.status(201).json({
+        usage: {
+          ...usageRes.rows[0],
+          part_code: part.part_code,
+          part_name: part.part_name,
+        },
+        part_stock_after: part.quantity_in_stock,
+        flagged_for_purchase: true,
+        low_stock_alert: true,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to log spare part:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
+    }
+  },
+);
+
+// POST /api/work-orders/:id/complete - submit work order for verification (IN_PROGRESS -> PENDING_VERIFICATION)
+router.post(
+  "/:id/complete",
+  authenticate,
+  authorize("TECHNICIAN"),
+  async (req, res) => {
+    const { id } = req.params;
+    const { repair_notes: rawNotes } = req.body || {};
+
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid work order ID." });
+    }
+
+    if (rawNotes !== undefined && typeof rawNotes !== "string") {
+      return res.status(400).json({ error: "Repair notes must be a string." });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query(
+        `SELECT work_order_id, work_order_code, request_id, technician_id, status, repair_notes
+         FROM work_orders
+         WHERE work_order_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (existingRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Work order not found." });
+      }
+
+      const existing = existingRes.rows[0];
+      if (existing.technician_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res
+          .status(403)
+          .json({ error: "This work order is not assigned to you." });
+      }
+
+      if (existing.status !== "IN_PROGRESS") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Only IN_PROGRESS work orders can be submitted for verification (current status: ${existing.status}).`,
+        });
+      }
+
+      const finalNotes = (
+        typeof rawNotes === "string" ? rawNotes : existing.repair_notes || ""
+      ).trim();
+
+      if (!finalNotes) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error:
+            "Repair notes are required before submitting for verification.",
+        });
+      }
+
+      if (finalNotes.length > 4000) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Repair notes must be 4000 characters or fewer.",
+        });
+      }
+
+      const updateRes = await client.query(
+        `UPDATE work_orders
+         SET
+           status = 'PENDING_VERIFICATION',
+           repair_notes = $1,
+           completed_at = NOW(),
+           updated_at = NOW()
+         WHERE work_order_id = $2
+         RETURNING work_order_id, work_order_code, status, repair_notes, completed_at, updated_at`,
+        [finalNotes, id],
+      );
+
+      await client.query(
+        `UPDATE service_requests
+         SET status = 'PENDING_VERIFICATION', updated_at = NOW()
+         WHERE request_id = $1`,
+        [existing.request_id],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'WORK_ORDER_COMPLETED', 'WORK_ORDER', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          id,
+          JSON.stringify({ work_order_code: existing.work_order_code }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.json({ work_order: updateRes.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to complete work order:", err.message);
       return res.status(500).json({ error: "Internal server error." });
     } finally {
       client.release();
