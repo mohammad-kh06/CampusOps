@@ -96,9 +96,9 @@ export const URGENCY_LABELS: Record<UrgencyLevel, string> = {
 
 export const URGENCY_STYLES: Record<UrgencyLevel, string> = {
   LOW: "bg-slate-100 text-slate-700",
-  MEDIUM: "bg-blue-50 text-blue-700",
-  HIGH: "bg-amber-50 text-amber-800",
-  SAFETY_CRITICAL: "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200",
+  MEDIUM: "bg-amber-50 text-amber-800",
+  HIGH: "bg-orange-50 text-orange-800",
+  SAFETY_CRITICAL: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
 };
 
 export const STATUS_LABELS: Record<RequestStatus, string> = {
@@ -113,12 +113,12 @@ export const STATUS_LABELS: Record<RequestStatus, string> = {
 
 export const STATUS_STYLES: Record<RequestStatus, string> = {
   SUBMITTED: "bg-slate-100 text-slate-700",
-  REVIEWED: "bg-indigo-50 text-indigo-700",
-  ASSIGNED: "bg-sky-50 text-sky-700",
-  IN_PROGRESS: "bg-amber-50 text-amber-800",
-  PENDING_VERIFICATION: "bg-purple-50 text-purple-700",
+  REVIEWED: "bg-amber-50 text-amber-800",
+  ASSIGNED: "bg-indigo-50 text-indigo-700",
+  IN_PROGRESS: "bg-blue-50 text-blue-700",
+  PENDING_VERIFICATION: "bg-teal-50 text-teal-700",
   CLOSED: "bg-emerald-50 text-emerald-700",
-  REJECTED: "bg-red-50 text-red-700",
+  REJECTED: "bg-rose-50 text-rose-700",
 };
 
 export function formatAmmanDateTime(isoString: string): string {

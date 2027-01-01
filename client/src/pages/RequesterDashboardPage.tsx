@@ -29,6 +29,7 @@ import type {
   Room,
   ServiceRequest,
 } from "../types/requests";
+import { PortalHeader } from "../components/PortalHeader";
 
 const STATUS_FILTER_OPTIONS: RequestStatus[] = [
   "SUBMITTED",
@@ -152,35 +153,15 @@ export function RequesterDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              CampusOps
-            </p>
-            <h1 className="text-lg font-semibold text-slate-900">
-              Requester Portal
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="hidden text-right sm:block">
-              <p className="text-sm font-medium text-slate-900">
-                {user.full_name}
-              </p>
-              <p className="text-xs text-slate-500">{user.email}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={signingOut}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              {signingOut ? "Signing out..." : "Sign out"}
-            </button>
-          </div>
-        </div>
-      </header>
+      <PortalHeader
+        title="Requester Portal"
+        variant="requester"
+        userName={user.full_name}
+        userEmail={user.email}
+        signingOut={signingOut}
+        onLogout={handleLogout}
+        maxWidthClass="max-w-6xl"
+      />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -188,7 +169,7 @@ export function RequesterDashboardPage() {
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
               Total Requests
             </p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">
+            <p className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums">
               {requests.length}
             </p>
           </div>
@@ -196,7 +177,7 @@ export function RequesterDashboardPage() {
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
               Active
             </p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">
+            <p className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums">
               {activeCount}
             </p>
           </div>
@@ -205,9 +186,9 @@ export function RequesterDashboardPage() {
               Pending Verification
             </p>
             <p
-              className={`mt-1 text-2xl font-semibold ${
+              className={`mt-1 text-2xl font-semibold tabular-nums ${
                 pendingVerificationCount > 0
-                  ? "text-purple-700"
+                  ? "text-teal-700"
                   : "text-slate-900"
               }`}
             >
@@ -218,7 +199,11 @@ export function RequesterDashboardPage() {
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
               Open Safety Critical
             </p>
-            <p className="mt-1 text-2xl font-semibold text-red-700">
+            <p
+              className={`mt-1 text-2xl font-semibold tabular-nums ${
+                criticalCount > 0 ? "text-rose-700" : "text-slate-900"
+              }`}
+            >
               {criticalCount}
             </p>
           </div>
@@ -241,13 +226,13 @@ export function RequesterDashboardPage() {
         {error && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+            className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
           >
             <span>{error}</span>
             <button
               type="button"
               onClick={refreshAll}
-              className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+              className="rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
             >
               Retry
             </button>
@@ -401,7 +386,7 @@ export function RequesterDashboardPage() {
                               {STATUS_LABELS[req.status]}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                          <td className="whitespace-nowrap px-4 py-3 text-slate-600 tabular-nums">
                             {formatAmmanDateTime(req.submitted_at)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right text-slate-500">
@@ -414,7 +399,7 @@ export function RequesterDashboardPage() {
                                     setSuccessMessage("");
                                     setVerifyTarget(req);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-md bg-purple-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-purple-800"
+                                  className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-teal-800"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
                                   Verify
@@ -451,7 +436,7 @@ export function RequesterDashboardPage() {
                                   <dt className="mt-3 text-xs font-medium uppercase tracking-wide text-slate-500">
                                     Last Updated
                                   </dt>
-                                  <dd className="mt-1 text-slate-700">
+                                  <dd className="mt-1 text-slate-700 tabular-nums">
                                     {formatAmmanDateTime(req.updated_at)}
                                   </dd>
                                 </div>
@@ -466,7 +451,7 @@ export function RequesterDashboardPage() {
                                           : ""}
                                       </span>
                                       {req.completed_at && (
-                                        <span className="font-normal normal-case">
+                                        <span className="font-normal normal-case tabular-nums">
                                           {formatAmmanDateTime(
                                             req.completed_at,
                                           )}
@@ -508,7 +493,7 @@ export function RequesterDashboardPage() {
                                         )}
                                       </span>
                                       {req.feedback_submitted_at && (
-                                        <span className="font-normal normal-case">
+                                        <span className="font-normal normal-case tabular-nums">
                                           {formatAmmanDateTime(
                                             req.feedback_submitted_at,
                                           )}
@@ -536,11 +521,11 @@ export function RequesterDashboardPage() {
                                 )}
 
                                 {req.rejection_reason && (
-                                  <div className="sm:col-span-3 rounded-lg border border-red-200 bg-red-50 p-3">
-                                    <dt className="text-xs font-medium uppercase tracking-wide text-red-700">
+                                  <div className="sm:col-span-3 rounded-lg border border-rose-200 bg-rose-50 p-3">
+                                    <dt className="text-xs font-medium uppercase tracking-wide text-rose-700">
                                       Rejection Reason
                                     </dt>
-                                    <dd className="mt-1 text-red-800">
+                                    <dd className="mt-1 text-rose-800">
                                       {req.rejection_reason}
                                     </dd>
                                   </div>

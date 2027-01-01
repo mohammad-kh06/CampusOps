@@ -6,6 +6,7 @@ import { AdminUsersTab } from "../components/AdminUsersTab";
 import { useAuth } from "../context/auth-context";
 import { api } from "../lib/api";
 import type { AdminSummaryResponse, AdminUser } from "../types/admin";
+import { PortalHeader } from "../components/PortalHeader";
 
 type AdminTab = "USERS" | "AUDIT_LOGS";
 
@@ -81,35 +82,15 @@ export function AdminDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              CampusOps
-            </p>
-            <h1 className="text-lg font-semibold text-slate-900">
-              System Administration Portal
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="hidden text-right sm:block">
-              <p className="text-sm font-medium text-slate-900">
-                {user.full_name}
-              </p>
-              <p className="text-xs text-slate-500">{user.email}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={signingOut}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              {signingOut ? "Signing out..." : "Sign out"}
-            </button>
-          </div>
-        </div>
-      </header>
+      <PortalHeader
+        title="Admin Portal"
+        variant="admin"
+        userName={user.full_name}
+        userEmail={user.email}
+        signingOut={signingOut}
+        onLogout={handleLogout}
+        maxWidthClass="max-w-7xl"
+      />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-8">
         <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">

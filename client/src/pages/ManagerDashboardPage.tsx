@@ -34,8 +34,102 @@ import type {
   ManagerSparePart,
   PurchaseApproval,
 } from "../types/manager";
+import { PortalHeader } from "../components/PortalHeader";
 
 type ManagerTab = "REPORTS" | "INVENTORY" | "ALERTS" | "SCHEDULES" | "ASSETS";
+
+const STATUS_COLORS: Record<string, { bar: string; dot: string }> = {
+  CLOSED: { bar: "bg-emerald-500", dot: "bg-emerald-500" },
+  RESOLVED_PENDING_VERIFICATION: { bar: "bg-teal-500", dot: "bg-teal-500" },
+  IN_PROGRESS: { bar: "bg-blue-500", dot: "bg-blue-500" },
+  ASSIGNED: { bar: "bg-indigo-500", dot: "bg-indigo-500" },
+  REVIEWED: { bar: "bg-amber-500", dot: "bg-amber-500" },
+  SUBMITTED: { bar: "bg-slate-400", dot: "bg-slate-400" },
+  REJECTED: { bar: "bg-rose-500", dot: "bg-rose-500" },
+};
+
+const URGENCY_COLORS: Record<string, { bar: string; dot: string }> = {
+  SAFETY_CRITICAL: { bar: "bg-rose-600", dot: "bg-rose-600" },
+  HIGH: { bar: "bg-orange-500", dot: "bg-orange-500" },
+  MEDIUM: { bar: "bg-amber-500", dot: "bg-amber-500" },
+  LOW: { bar: "bg-slate-400", dot: "bg-slate-400" },
+};
+
+interface BreakdownItem {
+  label: string;
+  count: number;
+  barClass?: string;
+  dotClass?: string;
+}
+
+function BreakdownCard({
+  title,
+  items,
+  defaultBarClass = "bg-slate-600",
+  defaultDotClass = "bg-slate-600",
+  emptyText = "No data yet.",
+}: {
+  title: string;
+  items: BreakdownItem[];
+  defaultBarClass?: string;
+  defaultDotClass?: string;
+  emptyText?: string;
+}) {
+  const total = items.reduce((sum, item) => sum + item.count, 0);
+  const max = Math.max(...items.map((item) => item.count), 1);
+
+  return (
+    <section className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm">
+      <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
+          {total} total
+        </span>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-sm text-slate-400">{emptyText}</p>
+      ) : (
+        <div className="space-y-3.5">
+          {items.map((item) => {
+            const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
+            const widthPct =
+              item.count > 0 ? Math.max((item.count / max) * 100, 6) : 0;
+
+            return (
+              <div key={item.label}>
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${item.dotClass ?? defaultDotClass}`}
+                    />
+                    <span className="truncate font-medium text-slate-700">
+                      {item.label}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-baseline gap-1.5 tabular-nums">
+                    <span className="font-semibold text-slate-900">
+                      {item.count}
+                    </span>
+                    <span className="text-slate-400">({pct}%)</span>
+                  </div>
+                </div>
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      item.barClass ?? defaultBarClass
+                    }`}
+                    style={{ width: `${widthPct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function ManagerDashboardPage() {
   const { user, logout } = useAuth();
@@ -179,55 +273,17 @@ export function ManagerDashboardPage() {
   const visibleAlerts = showClearedAlerts ? alerts : activeAlerts;
   const summary = reports?.summary;
 
-  const maxStatusCount = Math.max(
-    1,
-    ...(reports?.requests_by_status.map((item) => item.count) || [1]),
-  );
-  const maxUrgencyCount = Math.max(
-    1,
-    ...(reports?.requests_by_urgency.map((item) => item.count) || [1]),
-  );
-  const maxBuildingCount = Math.max(
-    1,
-    ...(reports?.requests_by_building.map((item) => item.count) || [1]),
-  );
-  const maxIssueCount = Math.max(
-    1,
-    ...(reports?.top_issue_types.map((item) => item.count) || [1]),
-  );
-
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              CampusOps
-            </p>
-            <h1 className="text-lg font-semibold text-slate-900">
-              Facility Manager Portal
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="hidden text-right sm:block">
-              <p className="text-sm font-medium text-slate-900">
-                {user.full_name}
-              </p>
-              <p className="text-xs text-slate-500">{user.email}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={signingOut}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              {signingOut ? "Signing out..." : "Sign out"}
-            </button>
-          </div>
-        </div>
-      </header>
-
+      <PortalHeader
+        title="Facility Manager Portal"
+        variant="manager"
+        userName={user.full_name}
+        userEmail={user.email}
+        signingOut={signingOut}
+        onLogout={handleLogout}
+        maxWidthClass="max-w-7xl"
+      />
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-8">
         {/* KPI Cards */}
         <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
@@ -454,130 +510,61 @@ export function ManagerDashboardPage() {
           </div>
         ) : activeTab === "REPORTS" && reports ? (
           <div className="space-y-6">
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-                <h2 className="mb-4 text-sm font-semibold text-slate-900">
-                  Requests by Status
-                </h2>
-                <div className="space-y-3">
-                  {reports.requests_by_status.length === 0 ? (
-                    <p className="text-sm text-slate-500">No requests yet.</p>
-                  ) : (
-                    reports.requests_by_status.map((row) => (
-                      <div key={row.status} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-slate-700">
-                            {STATUS_LABELS[row.status]}
-                          </span>
-                          <span className="text-slate-600">{row.count}</span>
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100">
-                          <div
-                            className="h-2 rounded-full bg-slate-800"
-                            style={{
-                              width: `${Math.round((row.count / maxStatusCount) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <BreakdownCard
+                title="Requests by Status"
+                emptyText="No requests yet."
+                items={reports.requests_by_status.map((row) => {
+                  const style = STATUS_COLORS[row.status] ?? {
+                    bar: "bg-slate-500",
+                    dot: "bg-slate-500",
+                  };
+                  return {
+                    label: STATUS_LABELS[row.status],
+                    count: row.count,
+                    barClass: style.bar,
+                    dotClass: style.dot,
+                  };
+                })}
+              />
 
-              <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-                <h2 className="mb-4 text-sm font-semibold text-slate-900">
-                  Requests by Urgency
-                </h2>
-                <div className="space-y-3">
-                  {reports.requests_by_urgency.length === 0 ? (
-                    <p className="text-sm text-slate-500">No requests yet.</p>
-                  ) : (
-                    reports.requests_by_urgency.map((row) => (
-                      <div key={row.urgency_level} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-slate-700">
-                            {URGENCY_LABELS[row.urgency_level]}
-                          </span>
-                          <span className="text-slate-600">{row.count}</span>
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100">
-                          <div
-                            className={`h-2 rounded-full ${
-                              row.urgency_level === "SAFETY_CRITICAL"
-                                ? "bg-red-600"
-                                : row.urgency_level === "HIGH"
-                                  ? "bg-amber-500"
-                                  : row.urgency_level === "MEDIUM"
-                                    ? "bg-blue-600"
-                                    : "bg-slate-400"
-                            }`}
-                            style={{
-                              width: `${Math.round((row.count / maxUrgencyCount) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+              <BreakdownCard
+                title="Requests by Urgency"
+                emptyText="No requests yet."
+                items={reports.requests_by_urgency.map((row) => {
+                  const style = URGENCY_COLORS[row.urgency_level] ?? {
+                    bar: "bg-slate-500",
+                    dot: "bg-slate-500",
+                  };
+                  return {
+                    label: URGENCY_LABELS[row.urgency_level],
+                    count: row.count,
+                    barClass: style.bar,
+                    dotClass: style.dot,
+                  };
+                })}
+              />
 
-              <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-                <h2 className="mb-4 text-sm font-semibold text-slate-900">
-                  Requests by Building
-                </h2>
-                <div className="space-y-3">
-                  {reports.requests_by_building.map((row) => (
-                    <div key={row.building_code} className="space-y-1">
-                      <div className="flex justify-between text-xs">
-                        <span className="font-medium text-slate-700">
-                          {row.building_code} — {row.building_name}
-                        </span>
-                        <span className="text-slate-600">{row.count}</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-100">
-                        <div
-                          className="h-2 rounded-full bg-sky-600"
-                          style={{
-                            width: `${row.count === 0 ? 0 : Math.round((row.count / maxBuildingCount) * 100)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
+              <BreakdownCard
+                title="Requests by Building"
+                defaultBarClass="bg-teal-500"
+                defaultDotClass="bg-teal-500"
+                items={reports.requests_by_building.map((row) => ({
+                  label: `${row.building_code} — ${row.building_name}`,
+                  count: row.count,
+                }))}
+              />
 
-              <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-                <h2 className="mb-4 text-sm font-semibold text-slate-900">
-                  Top Issue Types
-                </h2>
-                <div className="space-y-3">
-                  {reports.top_issue_types.length === 0 ? (
-                    <p className="text-sm text-slate-500">No requests yet.</p>
-                  ) : (
-                    reports.top_issue_types.map((row) => (
-                      <div key={row.issue_type} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-slate-700">
-                            {row.issue_type}
-                          </span>
-                          <span className="text-slate-600">{row.count}</span>
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100">
-                          <div
-                            className="h-2 rounded-full bg-indigo-600"
-                            style={{
-                              width: `${Math.round((row.count / maxIssueCount) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+              <BreakdownCard
+                title="Top Issue Types"
+                defaultBarClass="bg-indigo-500"
+                defaultDotClass="bg-indigo-500"
+                emptyText="No requests yet."
+                items={reports.top_issue_types.map((row) => ({
+                  label: row.issue_type,
+                  count: row.count,
+                }))}
+              />
             </div>
 
             <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
