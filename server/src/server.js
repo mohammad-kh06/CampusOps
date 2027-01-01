@@ -3,6 +3,8 @@ const express = require("express");
 const cors = require("cors");
 const pool = require("./config/db");
 const authRoutes = require("./modules/auth/auth.routes");
+const locationsRoutes = require("./modules/locations/locations.routes");
+const requestsRoutes = require("./modules/requests/requests.routes");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -10,6 +12,8 @@ const PORT = process.env.PORT || 3000;
 app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173" }));
 app.use(express.json());
 app.use("/api/auth", authRoutes);
+app.use("/api/locations", locationsRoutes);
+app.use("/api/requests", requestsRoutes);
 
 app.get("/", (req, res) => {
   res.json({
