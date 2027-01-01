@@ -8,6 +8,7 @@ const requestsRoutes = require("./modules/requests/requests.routes");
 const workOrdersRoutes = require("./modules/work-orders/workOrders.routes");
 const managerRoutes = require("./modules/manager/manager.routes");
 const adminRoutes = require("./modules/admin/admin.routes");
+const { startEscalationTimer } = require("./jobs/escalationTimer");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -43,4 +44,5 @@ app.get("/api/health", async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`CampusOps API running on http://localhost:${PORT}`);
+  startEscalationTimer();
 });
