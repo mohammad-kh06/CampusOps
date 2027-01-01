@@ -1,34 +1,54 @@
-# CampusOps — Campus Maintenance & Work-Order Management System
+# CampusOps
 
-CampusOps is a full-stack web platform for managing university campus facility maintenance requests, work orders, technician execution, spare-parts inventory, preventive maintenance schedules, automated escalations, and audit logging.
+Web-based campus maintenance and service management platform (React 18, TypeScript, Tailwind CSS, Node.js, Express, PostgreSQL).
 
-## Tech Stack
+## Prerequisites
 
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS, Axios, Lucide Icons
-- **Backend:** Node.js, Express.js, JWT Authentication, bcryptjs
-- **Database:** PostgreSQL (19-table relational schema with role subtype tables and `audit_logs`)
-- **Background Worker:** `EscalationTimer` (polls every 60s for overdue safety-critical requests and preventive schedules)
+- **Node.js** (LTS) and `npm`
+  - _Windows PowerShell note:_ if `npm` fails with a script-execution error, run:
+    ```powershell
+    Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+    ```
+- **PostgreSQL** with **pgAdmin 4** (Stack Builder is not required)
+- **Git** and **VS Code**
 
-## Role Portals
+## Local Setup
 
-- **Requester (`/requester`):** Submit service requests, track status, verify completed repairs, rate technicians, or reopen issues.
-- **Coordinator (`/coordinator`):** Review/reject incoming requests, create work orders, manage alerts, and assign technicians.
-- **Technician (`/technician`):** Execute assigned work orders, update task steps, and reserve/log spare parts.
-- **Facility Manager (`/manager`):** View KPI reports and charts, approve/reject spare-part purchase requests, manage inventory, clear escalation alerts, and oversee preventive maintenance schedules and campus assets.
-- **System Administrator (`/admin`):** Manage user accounts and role subtype records, deactivate/reactivate accounts, and inspect filterable read-only `audit_logs` (including automated `System (Automated)` events).
+### 1. Create the Database
 
-## Setup & Local Development
+Open **pgAdmin 4**, connect to your local PostgreSQL server, right-click **Databases → Create → Database…**, and create **`campusops_db`**.
 
-### 1. Prerequisites
+### 2. Configure & Run the Back-End (`server/`)
 
-- Node.js (v18+ recommended)
-- PostgreSQL (running locally)
-
-### 2. Database Setup
-
-Create a PostgreSQL database (e.g., `campusops`), then run the schema and seed scripts from `server/`:
-
-```bash
-psql -U postgres -d campusops -f server/src/config/schema.sql
-node server/src/config/seed.js
+```powershell
+cd server
+npm install
+copy .env.example .env
 ```
+
+Open `server/.env` and replace `YOUR_PASSWORD` with your local `postgres` password and `JWT_SECRET` with a random string. Then start the API:
+
+```powershell
+npm run dev
+```
+
+Verify at `http://localhost:3000/api/health` → should return `"status": "ok"` and `"database": "connected"`.
+
+### 3. Configure & Run the Front-End (`client/`)
+
+Open a **second terminal** from the repo root:
+
+```powershell
+cd client
+npm install
+copy .env.example .env
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser → should show **`API: ok | DB: connected`**.
+
+## Team Git Workflow
+
+- Never commit `.env` files, `node_modules/`, or `server/uploads/`.
+- Create a branch per task (e.g., `feature/auth`, `feature/requests`).
+- Open a Pull Request into `main` with at least one teammate review before merging.
