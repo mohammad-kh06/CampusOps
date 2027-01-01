@@ -1,7 +1,17 @@
 import { Fragment, useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Plus, RefreshCw, X } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Star,
+  X,
+} from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { ServiceRequestForm } from "../components/ServiceRequestForm";
+import { VerifyRepairModal } from "../components/VerifyRepairModal";
 import { useAuth } from "../context/auth-context";
 import { api } from "../lib/api";
 import {
@@ -47,6 +57,7 @@ export function RequesterDashboardPage() {
   const [showForm, setShowForm] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [verifyTarget, setVerifyTarget] = useState<ServiceRequest | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
@@ -103,6 +114,12 @@ export function RequesterDashboardPage() {
     await refreshAll();
   }
 
+  async function handleVerifySuccess(message: string) {
+    setVerifyTarget(null);
+    setSuccessMessage(message);
+    await refreshAll();
+  }
+
   async function handleLogout() {
     setSigningOut(true);
     await logout();
@@ -120,6 +137,10 @@ export function RequesterDashboardPage() {
 
   const activeCount = requests.filter(
     (req) => req.status !== "CLOSED" && req.status !== "REJECTED",
+  ).length;
+
+  const pendingVerificationCount = requests.filter(
+    (req) => req.status === "PENDING_VERIFICATION",
   ).length;
 
   const criticalCount = requests.filter(
@@ -162,7 +183,7 @@ export function RequesterDashboardPage() {
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
               Total Requests
@@ -177,6 +198,20 @@ export function RequesterDashboardPage() {
             </p>
             <p className="mt-1 text-2xl font-semibold text-slate-900">
               {activeCount}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+              Pending Verification
+            </p>
+            <p
+              className={`mt-1 text-2xl font-semibold ${
+                pendingVerificationCount > 0
+                  ? "text-purple-700"
+                  : "text-slate-900"
+              }`}
+            >
+              {pendingVerificationCount}
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -298,7 +333,7 @@ export function RequesterDashboardPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[760px] border-collapse text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="px-4 py-3">Code</th>
@@ -307,12 +342,15 @@ export function RequesterDashboardPage() {
                     <th className="px-4 py-3">Urgency</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Submitted (Amman)</th>
-                    <th className="px-4 py-3 text-right">Details</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {visibleRequests.map((req) => {
                     const isExpanded = expandedId === req.request_id;
+                    const needsVerification =
+                      req.status === "PENDING_VERIFICATION";
+
                     return (
                       <Fragment key={req.request_id}>
                         <tr
@@ -324,7 +362,12 @@ export function RequesterDashboardPage() {
                           className="cursor-pointer hover:bg-slate-50"
                         >
                           <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                            {req.request_code}
+                            <p>{req.request_code}</p>
+                            {req.work_order_code && (
+                              <p className="text-xs font-normal text-sky-700">
+                                {req.work_order_code}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <p className="font-medium text-slate-900">
@@ -362,11 +405,27 @@ export function RequesterDashboardPage() {
                             {formatAmmanDateTime(req.submitted_at)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right text-slate-500">
-                            {isExpanded ? (
-                              <ChevronUp className="inline h-4 w-4" />
-                            ) : (
-                              <ChevronDown className="inline h-4 w-4" />
-                            )}
+                            <div className="inline-flex items-center gap-2">
+                              {needsVerification && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSuccessMessage("");
+                                    setVerifyTarget(req);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-purple-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-purple-800"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  Verify
+                                </button>
+                              )}
+                              {isExpanded ? (
+                                <ChevronUp className="inline h-4 w-4" />
+                              ) : (
+                                <ChevronDown className="inline h-4 w-4" />
+                              )}
+                            </div>
                           </td>
                         </tr>
 
@@ -396,6 +455,86 @@ export function RequesterDashboardPage() {
                                     {formatAmmanDateTime(req.updated_at)}
                                   </dd>
                                 </div>
+
+                                {req.repair_notes && (
+                                  <div className="sm:col-span-3 rounded-lg border border-slate-200 bg-white p-3">
+                                    <dt className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      <span>
+                                        Technician Repair Notes
+                                        {req.technician_name
+                                          ? ` · ${req.technician_name}`
+                                          : ""}
+                                      </span>
+                                      {req.completed_at && (
+                                        <span className="font-normal normal-case">
+                                          {formatAmmanDateTime(
+                                            req.completed_at,
+                                          )}
+                                        </span>
+                                      )}
+                                    </dt>
+                                    <dd className="mt-1 whitespace-pre-wrap text-slate-800">
+                                      {req.repair_notes}
+                                    </dd>
+                                  </div>
+                                )}
+
+                                {req.feedback_id && (
+                                  <div
+                                    className={`sm:col-span-3 rounded-lg border p-3 ${
+                                      req.feedback_confirmed
+                                        ? "border-emerald-200 bg-emerald-50"
+                                        : "border-amber-200 bg-amber-50"
+                                    }`}
+                                  >
+                                    <dt
+                                      className={`flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide ${
+                                        req.feedback_confirmed
+                                          ? "text-emerald-800"
+                                          : "text-amber-900"
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-1.5">
+                                        {req.feedback_confirmed ? (
+                                          <>
+                                            <CheckCircle2 className="h-3.5 w-3.5" />
+                                            Verified & Closed
+                                          </>
+                                        ) : (
+                                          <>
+                                            <RotateCcw className="h-3.5 w-3.5" />
+                                            Reopened for Follow-up
+                                          </>
+                                        )}
+                                      </span>
+                                      {req.feedback_submitted_at && (
+                                        <span className="font-normal normal-case">
+                                          {formatAmmanDateTime(
+                                            req.feedback_submitted_at,
+                                          )}
+                                        </span>
+                                      )}
+                                    </dt>
+                                    {req.feedback_rating !== null && (
+                                      <dd className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-emerald-800">
+                                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                                        {req.feedback_rating}/5
+                                      </dd>
+                                    )}
+                                    {req.feedback_comment && (
+                                      <dd
+                                        className={`mt-1 whitespace-pre-wrap ${
+                                          req.feedback_confirmed
+                                            ? "text-emerald-900"
+                                            : "text-amber-950"
+                                        }`}
+                                      >
+                                        {req.feedback_comment}
+                                      </dd>
+                                    )}
+                                  </div>
+                                )}
+
                                 {req.rejection_reason && (
                                   <div className="sm:col-span-3 rounded-lg border border-red-200 bg-red-50 p-3">
                                     <dt className="text-xs font-medium uppercase tracking-wide text-red-700">
@@ -419,6 +558,15 @@ export function RequesterDashboardPage() {
           )}
         </section>
       </main>
+
+      {verifyTarget && (
+        <VerifyRepairModal
+          key={verifyTarget.request_id}
+          request={verifyTarget}
+          onClose={() => setVerifyTarget(null)}
+          onSuccess={handleVerifySuccess}
+        />
+      )}
     </div>
   );
 }

@@ -74,16 +74,26 @@ router.get(
            wo.status AS work_order_status,
            wo.technician_id,
            tech_u.full_name AS technician_name,
-           wo.due_date
+           wo.due_date,
+           rf.confirmed AS feedback_confirmed,
+           rf.rating AS feedback_rating,
+           rf.comment AS feedback_comment,
+           rf.submitted_at AS feedback_submitted_at
          FROM service_requests sr
          JOIN users req_u ON req_u.user_id = sr.requester_id
          JOIN rooms r ON r.room_id = sr.room_id
          JOIN campus_buildings cb ON cb.building_id = r.building_id
          LEFT JOIN assets a ON a.asset_id = sr.asset_id
-         LEFT JOIN work_orders wo
-           ON wo.request_id = sr.request_id
-          AND wo.status NOT IN ('CLOSED', 'CANCELLED')
+         LEFT JOIN LATERAL (
+           SELECT work_order_id, work_order_code, status, technician_id, due_date
+           FROM work_orders
+           WHERE request_id = sr.request_id
+             AND status <> 'CANCELLED'
+           ORDER BY created_at DESC
+           LIMIT 1
+         ) wo ON TRUE
          LEFT JOIN users tech_u ON tech_u.user_id = wo.technician_id
+         LEFT JOIN repair_feedback rf ON rf.request_id = sr.request_id
          ${whereClause}
          ORDER BY
            CASE sr.urgency_level
@@ -104,7 +114,7 @@ router.get(
   },
 );
 
-// GET /api/requests/mine - requester sees only their own requests
+// GET /api/requests/mine - requester sees only their own requests + latest work order & feedback
 router.get("/mine", authenticate, authorize("REQUESTER"), async (req, res) => {
   try {
     const result = await pool.query(
@@ -124,11 +134,38 @@ router.get("/mine", authenticate, authorize("REQUESTER"), async (req, res) => {
          r.room_id,
          r.room_number,
          a.asset_id,
-         a.asset_name
+         a.asset_name,
+         wo.work_order_id,
+         wo.work_order_code,
+         wo.status AS work_order_status,
+         wo.repair_notes,
+         wo.completed_at,
+         tech_u.full_name AS technician_name,
+         rf.feedback_id,
+         rf.confirmed AS feedback_confirmed,
+         rf.rating AS feedback_rating,
+         rf.comment AS feedback_comment,
+         rf.submitted_at AS feedback_submitted_at
        FROM service_requests sr
        JOIN rooms r ON r.room_id = sr.room_id
        JOIN campus_buildings cb ON cb.building_id = r.building_id
        LEFT JOIN assets a ON a.asset_id = sr.asset_id
+       LEFT JOIN LATERAL (
+         SELECT
+           work_order_id,
+           work_order_code,
+           status,
+           repair_notes,
+           completed_at,
+           technician_id
+         FROM work_orders
+         WHERE request_id = sr.request_id
+           AND status <> 'CANCELLED'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) wo ON TRUE
+       LEFT JOIN users tech_u ON tech_u.user_id = wo.technician_id
+       LEFT JOIN repair_feedback rf ON rf.request_id = sr.request_id
        WHERE sr.requester_id = $1
        ORDER BY sr.submitted_at DESC`,
       [req.user.user_id],
@@ -179,11 +216,38 @@ router.get(
            r.room_id,
            r.room_number,
            a.asset_id,
-           a.asset_name
+           a.asset_name,
+           wo.work_order_id,
+           wo.work_order_code,
+           wo.status AS work_order_status,
+           wo.repair_notes,
+           wo.completed_at,
+           tech_u.full_name AS technician_name,
+           rf.feedback_id,
+           rf.confirmed AS feedback_confirmed,
+           rf.rating AS feedback_rating,
+           rf.comment AS feedback_comment,
+           rf.submitted_at AS feedback_submitted_at
          FROM service_requests sr
          JOIN rooms r ON r.room_id = sr.room_id
          JOIN campus_buildings cb ON cb.building_id = r.building_id
          LEFT JOIN assets a ON a.asset_id = sr.asset_id
+         LEFT JOIN LATERAL (
+           SELECT
+             work_order_id,
+             work_order_code,
+             status,
+             repair_notes,
+             completed_at,
+             technician_id
+           FROM work_orders
+           WHERE request_id = sr.request_id
+             AND status <> 'CANCELLED'
+           ORDER BY created_at DESC
+           LIMIT 1
+         ) wo ON TRUE
+         LEFT JOIN users tech_u ON tech_u.user_id = wo.technician_id
+         LEFT JOIN repair_feedback rf ON rf.request_id = sr.request_id
          WHERE sr.request_id = $1 ${ownerFilter}`,
         params,
       );
@@ -196,6 +260,190 @@ router.get(
     } catch (err) {
       console.error("Failed to fetch service request:", err.message);
       return res.status(500).json({ error: "Internal server error." });
+    }
+  },
+);
+
+// POST /api/requests/:id/verify - requester confirms fix (CLOSED) or reopens (IN_PROGRESS)
+router.post(
+  "/:id/verify",
+  authenticate,
+  authorize("REQUESTER"),
+  async (req, res) => {
+    const { id } = req.params;
+    const {
+      confirmed,
+      rating: rawRating,
+      comment: rawComment,
+    } = req.body || {};
+
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: "Invalid request ID." });
+    }
+
+    if (typeof confirmed !== "boolean") {
+      return res.status(400).json({ error: "confirmed must be a boolean." });
+    }
+
+    let normalizedRating = null;
+    if (rawRating !== undefined && rawRating !== null && rawRating !== "") {
+      const parsed = Number(rawRating);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5) {
+        return res.status(400).json({
+          error: "Rating must be a whole number between 1 and 5.",
+        });
+      }
+      normalizedRating = parsed;
+    }
+
+    let normalizedComment = null;
+    if (rawComment !== undefined && rawComment !== null) {
+      if (typeof rawComment !== "string" || rawComment.length > 2000) {
+        return res.status(400).json({
+          error: "Comment must be a string up to 2000 characters.",
+        });
+      }
+      const trimmed = rawComment.trim();
+      normalizedComment = trimmed.length > 0 ? trimmed : null;
+    }
+
+    if (!confirmed && !normalizedComment) {
+      return res.status(400).json({
+        error:
+          "A comment explaining what still needs attention is required to reopen this request.",
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const reqRes = await client.query(
+        `SELECT request_id, request_code, requester_id, status
+         FROM service_requests
+         WHERE request_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (reqRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Service request not found." });
+      }
+
+      const serviceRequest = reqRes.rows[0];
+      if (serviceRequest.requester_id !== req.user.user_id) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          error: "You can only verify your own service requests.",
+        });
+      }
+
+      if (serviceRequest.status !== "PENDING_VERIFICATION") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Only PENDING_VERIFICATION requests can be verified (current status: ${serviceRequest.status}).`,
+        });
+      }
+
+      const woRes = await client.query(
+        `SELECT work_order_id, work_order_code, status
+         FROM work_orders
+         WHERE request_id = $1
+           AND status = 'PENDING_VERIFICATION'
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [id],
+      );
+
+      if (woRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error:
+            "No work order awaiting verification was found for this request.",
+        });
+      }
+
+      const workOrder = woRes.rows[0];
+
+      const feedbackRes = await client.query(
+        `INSERT INTO repair_feedback
+           (request_id, confirmed, rating, comment, submitted_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (request_id)
+         DO UPDATE SET
+           confirmed = EXCLUDED.confirmed,
+           rating = EXCLUDED.rating,
+           comment = EXCLUDED.comment,
+           submitted_at = NOW()
+         RETURNING feedback_id, request_id, confirmed, rating, comment, submitted_at`,
+        [id, confirmed, normalizedRating, normalizedComment],
+      );
+
+      const nextStatus = confirmed ? "CLOSED" : "IN_PROGRESS";
+
+      await client.query(
+        `UPDATE service_requests
+         SET status = $1, updated_at = NOW()
+         WHERE request_id = $2`,
+        [nextStatus, id],
+      );
+
+      if (confirmed) {
+        await client.query(
+          `UPDATE work_orders
+           SET status = 'CLOSED', updated_at = NOW()
+           WHERE work_order_id = $1`,
+          [workOrder.work_order_id],
+        );
+
+        await client.query(
+          `UPDATE escalation_alerts
+           SET is_cleared = TRUE, cleared_at = NOW()
+           WHERE request_id = $1 AND is_cleared = FALSE`,
+          [id],
+        );
+      } else {
+        await client.query(
+          `UPDATE work_orders
+           SET status = 'IN_PROGRESS', completed_at = NULL, updated_at = NOW()
+           WHERE work_order_id = $1`,
+          [workOrder.work_order_id],
+        );
+      }
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, $2, 'SERVICE_REQUEST', $3, $4::jsonb)`,
+        [
+          req.user.user_id,
+          confirmed ? "REQUEST_VERIFIED_CLOSED" : "REQUEST_REOPENED",
+          id,
+          JSON.stringify({
+            request_code: serviceRequest.request_code,
+            work_order_code: workOrder.work_order_code,
+            confirmed,
+            rating: normalizedRating,
+            comment: normalizedComment,
+          }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      return res.json({
+        request_id: id,
+        request_code: serviceRequest.request_code,
+        status: nextStatus,
+        work_order_code: workOrder.work_order_code,
+        feedback: feedbackRes.rows[0],
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Failed to verify service request:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      client.release();
     }
   },
 );

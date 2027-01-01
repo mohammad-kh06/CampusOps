@@ -54,6 +54,17 @@ export interface ServiceRequest {
   room_number: string;
   asset_id: string | null;
   asset_name: string | null;
+  work_order_id: string | null;
+  work_order_code: string | null;
+  work_order_status: string | null;
+  repair_notes: string | null;
+  completed_at: string | null;
+  technician_name: string | null;
+  feedback_id: string | null;
+  feedback_confirmed: boolean | null;
+  feedback_rating: number | null;
+  feedback_comment: string | null;
+  feedback_submitted_at: string | null;
 }
 
 export interface CreateRequestPayload {
