@@ -2,11 +2,11 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { LoginPage } from "./pages/LoginPage";
-import { DashboardPage } from "./pages/DashboardPage";
 import { RequesterDashboardPage } from "./pages/RequesterDashboardPage";
 import { CoordinatorDashboardPage } from "./pages/CoordinatorDashboardPage";
 import { TechnicianDashboardPage } from "./pages/TechnicianDashboardPage";
 import { ManagerDashboardPage } from "./pages/ManagerDashboardPage";
+import { AdminDashboardPage } from "./pages/AdminDashboardPage";
 
 export default function App() {
   return (
@@ -51,7 +51,7 @@ export default function App() {
             path="/admin"
             element={
               <ProtectedRoute allowedRoles={["ADMIN"]}>
-                <DashboardPage />
+                <AdminDashboardPage />
               </ProtectedRoute>
             }
           />

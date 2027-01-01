@@ -7,6 +7,7 @@ const locationsRoutes = require("./modules/locations/locations.routes");
 const requestsRoutes = require("./modules/requests/requests.routes");
 const workOrdersRoutes = require("./modules/work-orders/workOrders.routes");
 const managerRoutes = require("./modules/manager/manager.routes");
+const adminRoutes = require("./modules/admin/admin.routes");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -18,6 +19,7 @@ app.use("/api/locations", locationsRoutes);
 app.use("/api/requests", requestsRoutes);
 app.use("/api/work-orders", workOrdersRoutes);
 app.use("/api/manager", managerRoutes);
+app.use("/api/admin", adminRoutes);
 
 app.get("/", (req, res) => {
   res.json({
