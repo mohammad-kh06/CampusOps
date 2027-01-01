@@ -2,13 +2,30 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const pool = require("./config/db");
+const authRoutes = require("./modules/auth/auth.routes");
+const locationsRoutes = require("./modules/locations/locations.routes");
+const requestsRoutes = require("./modules/requests/requests.routes");
+const workOrdersRoutes = require("./modules/work-orders/workOrders.routes");
+const managerRoutes = require("./modules/manager/manager.routes");
+const adminRoutes = require("./modules/admin/admin.routes");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173" }));
 app.use(express.json());
+app.use("/api/auth", authRoutes);
+app.use("/api/locations", locationsRoutes);
+app.use("/api/requests", requestsRoutes);
+app.use("/api/work-orders", workOrdersRoutes);
+app.use("/api/manager", managerRoutes);
+app.use("/api/admin", adminRoutes);
 
+app.get("/", (req, res) => {
+  res.json({
+    message: "CampusOps API is running. Visit /api/health for status.",
+  });
+});
 // Health check (also verifies PostgreSQL connectivity without exposing secrets)
 app.get("/api/health", async (req, res) => {
   try {
