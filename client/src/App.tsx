@@ -4,6 +4,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RequesterDashboardPage } from "./pages/RequesterDashboardPage";
+import { CoordinatorDashboardPage } from "./pages/CoordinatorDashboardPage";
 
 export default function App() {
   return (
@@ -24,7 +25,7 @@ export default function App() {
             path="/coordinator"
             element={
               <ProtectedRoute allowedRoles={["COORDINATOR"]}>
-                <DashboardPage />
+                <CoordinatorDashboardPage />
               </ProtectedRoute>
             }
           />

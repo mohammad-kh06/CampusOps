@@ -5,6 +5,7 @@ const pool = require("./config/db");
 const authRoutes = require("./modules/auth/auth.routes");
 const locationsRoutes = require("./modules/locations/locations.routes");
 const requestsRoutes = require("./modules/requests/requests.routes");
+const workOrdersRoutes = require("./modules/work-orders/workOrders.routes");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -14,6 +15,7 @@ app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/locations", locationsRoutes);
 app.use("/api/requests", requestsRoutes);
+app.use("/api/work-orders", workOrdersRoutes);
 
 app.get("/", (req, res) => {
   res.json({
