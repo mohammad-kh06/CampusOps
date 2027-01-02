@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import axios from "axios";
 import {
@@ -12,7 +12,11 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { PhotoGallery } from "./PhotoGallery";
+import { PhotoUploadInput } from "./PhotoUploadInput";
 import { api } from "../lib/api";
+import { revokePendingPhotos } from "../types/photos";
+import type { PendingPhoto } from "../types/photos";
 import {
   formatAmmanDateTime,
   URGENCY_LABELS,
@@ -51,6 +55,7 @@ export function WorkOrderExecutionPanel({
   onRefresh,
 }: WorkOrderExecutionPanelProps) {
   const [notesDraft, setNotesDraft] = useState(workOrder.repair_notes || "");
+  const [completionPhotos, setCompletionPhotos] = useState<PendingPhoto[]>([]);
   const [stepType, setStepType] = useState<TaskStepType>("INSPECTION");
   const [stepNotes, setStepNotes] = useState("");
   const [selectedPartId, setSelectedPartId] = useState("");
@@ -62,6 +67,18 @@ export function WorkOrderExecutionPanel({
     tone: "success" | "warning";
     text: string;
   } | null>(null);
+
+  const completionPhotosRef = useRef<PendingPhoto[]>([]);
+
+  useEffect(() => {
+    completionPhotosRef.current = completionPhotos;
+  }, [completionPhotos]);
+
+  useEffect(() => {
+    return () => {
+      revokePendingPhotos(completionPhotosRef.current);
+    };
+  }, []);
 
   const canEdit =
     workOrder.status === "ASSIGNED" || workOrder.status === "IN_PROGRESS";
@@ -221,9 +238,31 @@ export function WorkOrderExecutionPanel({
 
     setBusyAction("COMPLETE");
     try {
-      await api.post(`/api/work-orders/${workOrder.work_order_id}/complete`, {
-        repair_notes: trimmedNotes,
-      });
+      if (completionPhotos.length > 0) {
+        const formData = new FormData();
+        formData.append("repair_notes", trimmedNotes);
+        for (const photo of completionPhotos) {
+          formData.append("photos", photo.file);
+        }
+        formData.append(
+          "captions",
+          JSON.stringify(completionPhotos.map((photo) => photo.caption.trim())),
+        );
+
+        await api.post(
+          `/api/work-orders/${workOrder.work_order_id}/complete`,
+          formData,
+          { headers: { "Content-Type": "multipart/form-data" } },
+        );
+      } else {
+        await api.post(`/api/work-orders/${workOrder.work_order_id}/complete`, {
+          repair_notes: trimmedNotes,
+        });
+      }
+
+      revokePendingPhotos(completionPhotos);
+      completionPhotosRef.current = [];
+      setCompletionPhotos([]);
       await onRefresh();
       setNotice({
         tone: "success",
@@ -370,6 +409,13 @@ export function WorkOrderExecutionPanel({
         </div>
       </dl>
 
+      {(workOrder.issue_photos?.length ?? 0) > 0 && (
+        <PhotoGallery
+          title="Issue Report Photos"
+          photos={workOrder.issue_photos ?? []}
+        />
+      )}
+
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label
@@ -393,6 +439,25 @@ export function WorkOrderExecutionPanel({
           placeholder="Document diagnosis, actions taken, and verification checks..."
           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
         />
+
+        {isInProgress && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <PhotoUploadInput
+              photos={completionPhotos}
+              onChange={setCompletionPhotos}
+              disabled={busyAction !== null}
+              label="Completion Proof Photos (optional)"
+              helperText="JPG, PNG, or WebP · Max 5 MB each · Up to 5 photos · Uploaded when you submit for verification"
+            />
+          </div>
+        )}
+
+        {(workOrder.completion_photos?.length ?? 0) > 0 && (
+          <PhotoGallery
+            title="Completion Proof Photos"
+            photos={workOrder.completion_photos ?? []}
+          />
+        )}
 
         {canEdit && (
           <div className="flex flex-wrap items-center justify-between gap-2">

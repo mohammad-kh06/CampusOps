@@ -1,3 +1,5 @@
+import type { PhotoEvidence } from "./photos";
+
 export type UrgencyLevel = "LOW" | "MEDIUM" | "HIGH" | "SAFETY_CRITICAL";
 
 export type RequestStatus =
@@ -65,6 +67,8 @@ export interface ServiceRequest {
   feedback_rating: number | null;
   feedback_comment: string | null;
   feedback_submitted_at: string | null;
+  issue_photos?: PhotoEvidence[];
+  completion_photos?: PhotoEvidence[];
 }
 
 export interface CreateRequestPayload {

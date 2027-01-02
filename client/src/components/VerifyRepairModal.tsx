@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import axios from "axios";
 import { CheckCircle2, RotateCcw, Star, X } from "lucide-react";
+import { PhotoGallery } from "./PhotoGallery";
 import { api } from "../lib/api";
 import { formatAmmanDateTime } from "../types/requests";
 import type { ServiceRequest } from "../types/requests";
@@ -78,7 +79,7 @@ export function VerifyRepairModal({
         aria-modal="true"
         aria-labelledby="verify-repair-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
       >
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
@@ -119,6 +120,15 @@ export function VerifyRepairModal({
             {request.repair_notes || "No repair notes provided."}
           </p>
         </div>
+
+        {(request.completion_photos?.length ?? 0) > 0 && (
+          <div className="mb-4">
+            <PhotoGallery
+              title="Completion Proof Photos"
+              photos={request.completion_photos ?? []}
+            />
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

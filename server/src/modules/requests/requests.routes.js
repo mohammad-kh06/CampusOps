@@ -1,6 +1,10 @@
 const express = require("express");
 const pool = require("../../config/db");
 const { authenticate, authorize } = require("../../middleware/auth");
+const {
+  uploadPhotos,
+  deleteUploadedFiles,
+} = require("../../middleware/upload");
 
 const router = express.Router();
 
@@ -17,6 +21,119 @@ const ALLOWED_STATUS = new Set([
   "CLOSED",
   "REJECTED",
 ]);
+
+function parseCaptions(rawCaptions, count) {
+  if (count === 0 || rawCaptions === undefined || rawCaptions === null) {
+    return [];
+  }
+
+  let list = [];
+  if (Array.isArray(rawCaptions)) {
+    list = rawCaptions;
+  } else if (typeof rawCaptions === "string") {
+    const trimmed = rawCaptions.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [trimmed];
+      }
+    } else {
+      list = [trimmed];
+    }
+  }
+
+  return Array.from({ length: count }, (_, idx) => {
+    const val = list[idx];
+    if (typeof val !== "string") return null;
+    const cleaned = val.trim().slice(0, 250);
+    return cleaned.length > 0 ? cleaned : null;
+  });
+}
+
+async function attachPhotosToRequests(rows) {
+  if (!rows || rows.length === 0) return [];
+
+  const requestIds = [
+    ...new Set(rows.map((r) => r.request_id).filter(Boolean)),
+  ];
+  const workOrderIds = [
+    ...new Set(rows.map((r) => r.work_order_id).filter(Boolean)),
+  ];
+
+  const issueByReq = new Map();
+  const completionByWo = new Map();
+  const queries = [];
+
+  if (requestIds.length > 0) {
+    queries.push(
+      pool
+        .query(
+          `SELECT
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at
+           FROM photo_evidence
+           WHERE request_id = ANY($1::uuid[])
+             AND stage = 'ISSUE_REPORT'
+           ORDER BY captured_at ASC`,
+          [requestIds],
+        )
+        .then((res) => {
+          for (const p of res.rows) {
+            const list = issueByReq.get(p.request_id) || [];
+            list.push({ ...p, url: `/api/photos/${p.photo_id}` });
+            issueByReq.set(p.request_id, list);
+          }
+        }),
+    );
+  }
+
+  if (workOrderIds.length > 0) {
+    queries.push(
+      pool
+        .query(
+          `SELECT
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at
+           FROM photo_evidence
+           WHERE work_order_id = ANY($1::uuid[])
+             AND stage = 'COMPLETION_PROOF'
+           ORDER BY captured_at ASC`,
+          [workOrderIds],
+        )
+        .then((res) => {
+          for (const p of res.rows) {
+            const list = completionByWo.get(p.work_order_id) || [];
+            list.push({ ...p, url: `/api/photos/${p.photo_id}` });
+            completionByWo.set(p.work_order_id, list);
+          }
+        }),
+    );
+  }
+
+  await Promise.all(queries);
+
+  return rows.map((row) => ({
+    ...row,
+    issue_photos: issueByReq.get(row.request_id) || [],
+    completion_photos: row.work_order_id
+      ? completionByWo.get(row.work_order_id) || []
+      : [],
+  }));
+}
 
 // GET /api/requests - coordinator/manager/admin view of all service requests
 router.get(
@@ -106,7 +223,8 @@ router.get(
         params,
       );
 
-      return res.json({ requests: result.rows });
+      const requests = await attachPhotosToRequests(result.rows);
+      return res.json({ requests });
     } catch (err) {
       console.error("Failed to list all requests:", err.message);
       return res.status(500).json({ error: "Internal server error." });
@@ -171,7 +289,8 @@ router.get("/mine", authenticate, authorize("REQUESTER"), async (req, res) => {
       [req.user.user_id],
     );
 
-    return res.json({ requests: result.rows });
+    const requests = await attachPhotosToRequests(result.rows);
+    return res.json({ requests });
   } catch (err) {
     console.error("Failed to list requester tickets:", err.message);
     return res.status(500).json({ error: "Internal server error." });
@@ -256,7 +375,8 @@ router.get(
         return res.status(404).json({ error: "Service request not found." });
       }
 
-      return res.json({ request: result.rows[0] });
+      const [requestWithPhotos] = await attachPhotosToRequests(result.rows);
+      return res.json({ request: requestWithPhotos });
     } catch (err) {
       console.error("Failed to fetch service request:", err.message);
       return res.status(500).json({ error: "Internal server error." });
@@ -646,171 +766,227 @@ router.patch(
   },
 );
 
-// POST /api/requests - submit a new service request
-router.post("/", authenticate, authorize("REQUESTER"), async (req, res) => {
-  const {
-    room_id: roomId,
-    asset_id: rawAssetId,
-    issue_type: issueType,
-    description,
-    preferred_contact: preferredContact,
-    urgency_level: urgencyLevel,
-  } = req.body || {};
+// POST /api/requests - submit a new service request (JSON or multipart/form-data with optional photos)
+router.post(
+  "/",
+  authenticate,
+  authorize("REQUESTER"),
+  uploadPhotos("photos", 5),
+  async (req, res) => {
+    let client = null;
+    let committed = false;
 
-  const assetId = rawAssetId ? String(rawAssetId).trim() : null;
+    try {
+      const {
+        room_id: roomId,
+        asset_id: rawAssetId,
+        issue_type: issueType,
+        description,
+        preferred_contact: preferredContact,
+        urgency_level: urgencyLevel,
+        captions: rawCaptions,
+      } = req.body || {};
 
-  if (typeof roomId !== "string" || !UUID_REGEX.test(roomId)) {
-    return res.status(400).json({ error: "Please select a valid room." });
-  }
+      const assetId = rawAssetId ? String(rawAssetId).trim() : null;
 
-  if (assetId && !UUID_REGEX.test(assetId)) {
-    return res.status(400).json({ error: "Please select a valid asset." });
-  }
+      if (typeof roomId !== "string" || !UUID_REGEX.test(roomId)) {
+        return res.status(400).json({ error: "Please select a valid room." });
+      }
 
-  if (
-    typeof issueType !== "string" ||
-    !issueType.trim() ||
-    issueType.trim().length > 80
-  ) {
-    return res
-      .status(400)
-      .json({ error: "Issue type is required (max 80 characters)." });
-  }
+      if (assetId && !UUID_REGEX.test(assetId)) {
+        return res.status(400).json({ error: "Please select a valid asset." });
+      }
 
-  if (
-    typeof description !== "string" ||
-    !description.trim() ||
-    description.trim().length > 2000
-  ) {
-    return res
-      .status(400)
-      .json({ error: "Description is required (max 2000 characters)." });
-  }
+      if (
+        typeof issueType !== "string" ||
+        !issueType.trim() ||
+        issueType.trim().length > 80
+      ) {
+        return res
+          .status(400)
+          .json({ error: "Issue type is required (max 80 characters)." });
+      }
 
-  if (
-    typeof preferredContact !== "string" ||
-    !preferredContact.trim() ||
-    preferredContact.trim().length > 120
-  ) {
-    return res
-      .status(400)
-      .json({ error: "Preferred contact is required (max 120 characters)." });
-  }
+      if (
+        typeof description !== "string" ||
+        !description.trim() ||
+        description.trim().length > 2000
+      ) {
+        return res
+          .status(400)
+          .json({ error: "Description is required (max 2000 characters)." });
+      }
 
-  if (typeof urgencyLevel !== "string" || !ALLOWED_URGENCY.has(urgencyLevel)) {
-    return res.status(400).json({
-      error: "Urgency level must be LOW, MEDIUM, HIGH, or SAFETY_CRITICAL.",
-    });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-
-    const roomCheck = await client.query(
-      "SELECT room_id FROM rooms WHERE room_id = $1 AND is_active = TRUE",
-      [roomId],
-    );
-    if (roomCheck.rows.length === 0) {
-      await client.query("ROLLBACK");
-      return res
-        .status(400)
-        .json({ error: "Selected room does not exist or is inactive." });
-    }
-
-    if (assetId) {
-      const assetCheck = await client.query(
-        `SELECT asset_id
-         FROM assets
-         WHERE asset_id = $1 AND room_id = $2 AND is_active = TRUE`,
-        [assetId, roomId],
-      );
-      if (assetCheck.rows.length === 0) {
-        await client.query("ROLLBACK");
+      if (
+        typeof preferredContact !== "string" ||
+        !preferredContact.trim() ||
+        preferredContact.trim().length > 120
+      ) {
         return res.status(400).json({
-          error: "Selected asset does not match the chosen room.",
+          error: "Preferred contact is required (max 120 characters).",
         });
       }
-    }
 
-    const year = new Date().getUTCFullYear();
-    const prefix = `REQ-${year}-`;
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [prefix]);
+      if (
+        typeof urgencyLevel !== "string" ||
+        !ALLOWED_URGENCY.has(urgencyLevel)
+      ) {
+        return res.status(400).json({
+          error: "Urgency level must be LOW, MEDIUM, HIGH, or SAFETY_CRITICAL.",
+        });
+      }
 
-    const seqRes = await client.query(
-      `SELECT COALESCE(MAX(CAST(SPLIT_PART(request_code, '-', 3) AS INT)), 0) + 1 AS next_num
-       FROM service_requests
-       WHERE request_code ~ $1`,
-      [`^REQ-${year}-[0-9]+$`],
-    );
-    const nextNum = String(seqRes.rows[0].next_num).padStart(4, "0");
-    const requestCode = `${prefix}${nextNum}`;
+      client = await pool.connect();
+      await client.query("BEGIN");
 
-    const insertRes = await client.query(
-      `INSERT INTO service_requests
-         (request_code, requester_id, room_id, asset_id, issue_type, description, preferred_contact, urgency_level, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUBMITTED')
-       RETURNING
-         request_id,
-         request_code,
-         requester_id,
-         room_id,
-         asset_id,
-         issue_type,
-         description,
-         preferred_contact,
-         urgency_level,
-         status,
-         submitted_at,
-         updated_at`,
-      [
-        requestCode,
-        req.user.user_id,
-        roomId,
-        assetId,
-        issueType.trim(),
-        description.trim(),
-        preferredContact.trim(),
-        urgencyLevel,
-      ],
-    );
+      const roomCheck = await client.query(
+        "SELECT room_id FROM rooms WHERE room_id = $1 AND is_active = TRUE",
+        [roomId],
+      );
+      if (roomCheck.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res
+          .status(400)
+          .json({ error: "Selected room does not exist or is inactive." });
+      }
 
-    const created = insertRes.rows[0];
+      if (assetId) {
+        const assetCheck = await client.query(
+          `SELECT asset_id
+           FROM assets
+           WHERE asset_id = $1 AND room_id = $2 AND is_active = TRUE`,
+          [assetId, roomId],
+        );
+        if (assetCheck.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({
+            error: "Selected asset does not match the chosen room.",
+          });
+        }
+      }
 
-    if (urgencyLevel === "SAFETY_CRITICAL") {
-      await client.query(
-        `INSERT INTO escalation_alerts (request_id, reason, severity)
-         VALUES ($1, $2, 'SAFETY_CRITICAL')`,
+      const year = new Date().getUTCFullYear();
+      const prefix = `REQ-${year}-`;
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        prefix,
+      ]);
+
+      const seqRes = await client.query(
+        `SELECT COALESCE(MAX(CAST(SPLIT_PART(request_code, '-', 3) AS INT)), 0) + 1 AS next_num
+         FROM service_requests
+         WHERE request_code ~ $1`,
+        [`^REQ-${year}-[0-9]+$`],
+      );
+      const nextNum = String(seqRes.rows[0].next_num).padStart(4, "0");
+      const requestCode = `${prefix}${nextNum}`;
+
+      const insertRes = await client.query(
+        `INSERT INTO service_requests
+           (request_code, requester_id, room_id, asset_id, issue_type, description, preferred_contact, urgency_level, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUBMITTED')
+         RETURNING
+           request_id,
+           request_code,
+           requester_id,
+           room_id,
+           asset_id,
+           issue_type,
+           description,
+           preferred_contact,
+           urgency_level,
+           status,
+           submitted_at,
+           updated_at`,
         [
-          created.request_id,
-          `Safety-critical request ${created.request_code} submitted and awaiting immediate review.`,
+          requestCode,
+          req.user.user_id,
+          roomId,
+          assetId,
+          issueType.trim(),
+          description.trim(),
+          preferredContact.trim(),
+          urgencyLevel,
         ],
       );
+
+      const created = insertRes.rows[0];
+      const files = Array.isArray(req.files) ? req.files : [];
+      const captions = parseCaptions(rawCaptions, files.length);
+      const insertedPhotos = [];
+
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const photoRes = await client.query(
+          `INSERT INTO photo_evidence
+             (request_id, work_order_id, stage, storage_key, mime_type, file_size_bytes, caption)
+           VALUES ($1, NULL, 'ISSUE_REPORT', $2, $3, $4, $5)
+           RETURNING
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at`,
+          [
+            created.request_id,
+            file.filename,
+            String(file.mimetype || "").toLowerCase(),
+            file.size,
+            captions[i] || null,
+          ],
+        );
+        const photo = photoRes.rows[0];
+        insertedPhotos.push({ ...photo, url: `/api/photos/${photo.photo_id}` });
+      }
+
+      if (urgencyLevel === "SAFETY_CRITICAL") {
+        await client.query(
+          `INSERT INTO escalation_alerts (request_id, reason, severity)
+           VALUES ($1, $2, 'SAFETY_CRITICAL')`,
+          [
+            created.request_id,
+            `Safety-critical request ${created.request_code} submitted and awaiting immediate review.`,
+          ],
+        );
+      }
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
+         VALUES ($1, 'REQUEST_SUBMITTED', 'SERVICE_REQUEST', $2, $3::jsonb)`,
+        [
+          req.user.user_id,
+          created.request_id,
+          JSON.stringify({
+            request_code: created.request_code,
+            urgency_level: created.urgency_level,
+            status: created.status,
+            photo_count: insertedPhotos.length,
+          }),
+        ],
+      );
+
+      await client.query("COMMIT");
+      committed = true;
+      return res.status(201).json({
+        request: {
+          ...created,
+          issue_photos: insertedPhotos,
+          completion_photos: [],
+        },
+      });
+    } catch (err) {
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+      console.error("Failed to create service request:", err.message);
+      return res.status(500).json({ error: "Internal server error." });
+    } finally {
+      if (client) client.release();
+      if (!committed) deleteUploadedFiles(req.files);
     }
-
-    await client.query(
-      `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
-       VALUES ($1, 'REQUEST_SUBMITTED', 'SERVICE_REQUEST', $2, $3::jsonb)`,
-      [
-        req.user.user_id,
-        created.request_id,
-        JSON.stringify({
-          request_code: created.request_code,
-          urgency_level: created.urgency_level,
-          status: created.status,
-        }),
-      ],
-    );
-
-    await client.query("COMMIT");
-    return res.status(201).json({ request: created });
-  } catch (err) {
-    await client.query("ROLLBACK");
-    console.error("Failed to create service request:", err.message);
-    return res.status(500).json({ error: "Internal server error." });
-  } finally {
-    client.release();
-  }
-});
+  },
+);
 
 module.exports = router;

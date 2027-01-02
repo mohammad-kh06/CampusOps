@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import axios from "axios";
 import { AlertTriangle } from "lucide-react";
+import { PhotoUploadInput } from "./PhotoUploadInput";
 import { api } from "../lib/api";
+import { revokePendingPhotos } from "../types/photos";
+import type { PendingPhoto } from "../types/photos";
 import { ISSUE_TYPE_OPTIONS, URGENCY_LABELS } from "../types/requests";
 import type {
   Asset,
@@ -43,8 +46,21 @@ export function ServiceRequestForm({
   const [urgencyLevel, setUrgencyLevel] = useState<UrgencyLevel>("MEDIUM");
   const [preferredContact, setPreferredContact] = useState(defaultContact);
   const [description, setDescription] = useState("");
+  const [photos, setPhotos] = useState<PendingPhoto[]>([]);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const photosRef = useRef<PendingPhoto[]>([]);
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
+  useEffect(() => {
+    return () => {
+      revokePendingPhotos(photosRef.current);
+    };
+  }, []);
 
   const filteredRooms = rooms.filter((room) => room.building_id === buildingId);
   const filteredAssets = assets.filter((asset) => asset.room_id === roomId);
@@ -69,22 +85,59 @@ export function ServiceRequestForm({
       return;
     }
 
-    const payload: CreateRequestPayload = {
-      room_id: roomId,
-      asset_id: assetId || null,
-      issue_type: issueType,
-      description: description.trim(),
-      preferred_contact: preferredContact.trim(),
-      urgency_level: urgencyLevel,
-    };
+    const trimmedDescription = description.trim();
+    const trimmedContact = preferredContact.trim();
 
     setSubmitting(true);
     try {
-      const res = await api.post<{ request: { request_code: string } }>(
-        "/api/requests",
-        payload,
-      );
-      await onCreated(res.data.request.request_code);
+      let requestCode: string;
+
+      if (photos.length > 0) {
+        const formData = new FormData();
+        formData.append("room_id", roomId);
+        if (assetId) {
+          formData.append("asset_id", assetId);
+        }
+        formData.append("issue_type", issueType);
+        formData.append("description", trimmedDescription);
+        formData.append("preferred_contact", trimmedContact);
+        formData.append("urgency_level", urgencyLevel);
+
+        for (const photo of photos) {
+          formData.append("photos", photo.file);
+        }
+        formData.append(
+          "captions",
+          JSON.stringify(photos.map((photo) => photo.caption.trim())),
+        );
+
+        const res = await api.post<{ request: { request_code: string } }>(
+          "/api/requests",
+          formData,
+          { headers: { "Content-Type": "multipart/form-data" } },
+        );
+        requestCode = res.data.request.request_code;
+      } else {
+        const payload: CreateRequestPayload = {
+          room_id: roomId,
+          asset_id: assetId || null,
+          issue_type: issueType,
+          description: trimmedDescription,
+          preferred_contact: trimmedContact,
+          urgency_level: urgencyLevel,
+        };
+
+        const res = await api.post<{ request: { request_code: string } }>(
+          "/api/requests",
+          payload,
+        );
+        requestCode = res.data.request.request_code;
+      }
+
+      revokePendingPhotos(photos);
+      photosRef.current = [];
+      setPhotos([]);
+      await onCreated(requestCode);
     } catch (err) {
       if (axios.isAxiosError(err)) {
         const message = err.response?.data?.error;
@@ -300,6 +353,15 @@ export function ServiceRequestForm({
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Describe what happened and where inside the room it is located..."
           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900"
+        />
+      </div>
+
+      <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
+        <PhotoUploadInput
+          photos={photos}
+          onChange={setPhotos}
+          disabled={submitting}
+          label="Issue Photos (optional)"
         />
       </div>
 

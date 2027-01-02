@@ -1,3 +1,4 @@
+import type { PhotoEvidence } from "./photos";
 import type { RequestStatus, UrgencyLevel } from "./requests";
 
 export type WorkOrderStatus =
@@ -34,6 +35,8 @@ export interface CoordinatorRequest {
   technician_id: string | null;
   technician_name: string | null;
   due_date: string | null;
+  issue_photos?: PhotoEvidence[];
+  completion_photos?: PhotoEvidence[];
 }
 
 export interface Technician {
@@ -81,6 +84,8 @@ export interface WorkOrder {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  issue_photos?: PhotoEvidence[];
+  completion_photos?: PhotoEvidence[];
 }
 
 export type ModalAction =

@@ -1,8 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import {
+  Camera,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -10,6 +9,8 @@ import {
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { PhotoGallery } from "../components/PhotoGallery";
+import { PortalHeader } from "../components/PortalHeader";
 import { ServiceRequestForm } from "../components/ServiceRequestForm";
 import { VerifyRepairModal } from "../components/VerifyRepairModal";
 import { useAuth } from "../context/auth-context";
@@ -29,7 +30,6 @@ import type {
   Room,
   ServiceRequest,
 } from "../types/requests";
-import { PortalHeader } from "../components/PortalHeader";
 
 const STATUS_FILTER_OPTIONS: RequestStatus[] = [
   "SUBMITTED",
@@ -326,8 +326,8 @@ export function RequesterDashboardPage() {
                     <th className="px-4 py-3">Location</th>
                     <th className="px-4 py-3">Urgency</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Submitted (Amman)</th>
                     <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">Submitted (Amman)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -335,6 +335,9 @@ export function RequesterDashboardPage() {
                     const isExpanded = expandedId === req.request_id;
                     const needsVerification =
                       req.status === "PENDING_VERIFICATION";
+                    const photoCount =
+                      (req.issue_photos?.length ?? 0) +
+                      (req.completion_photos?.length ?? 0);
 
                     return (
                       <Fragment key={req.request_id}>
@@ -361,6 +364,12 @@ export function RequesterDashboardPage() {
                             <p className="max-w-xs truncate text-xs text-slate-500">
                               {req.description}
                             </p>
+                            {photoCount > 0 && (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                <Camera className="h-3 w-3" />
+                                {photoCount}
+                              </span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                             <p>
@@ -386,31 +395,24 @@ export function RequesterDashboardPage() {
                               {STATUS_LABELS[req.status]}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-slate-600 tabular-nums">
-                            {formatAmmanDateTime(req.submitted_at)}
+                          <td className="whitespace-nowrap px-4 py-3">
+                            {needsVerification && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSuccessMessage("");
+                                  setVerifyTarget(req);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-teal-800"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Verify
+                              </button>
+                            )}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right text-slate-500">
-                            <div className="inline-flex items-center gap-2">
-                              {needsVerification && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSuccessMessage("");
-                                    setVerifyTarget(req);
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-teal-800"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  Verify
-                                </button>
-                              )}
-                              {isExpanded ? (
-                                <ChevronUp className="inline h-4 w-4" />
-                              ) : (
-                                <ChevronDown className="inline h-4 w-4" />
-                              )}
-                            </div>
+                          <td className="whitespace-nowrap px-4 py-3 text-right text-slate-600 tabular-nums">
+                            {formatAmmanDateTime(req.submitted_at)}
                           </td>
                         </tr>
 
@@ -441,6 +443,15 @@ export function RequesterDashboardPage() {
                                   </dd>
                                 </div>
 
+                                {(req.issue_photos?.length ?? 0) > 0 && (
+                                  <div className="sm:col-span-3">
+                                    <PhotoGallery
+                                      title="Issue Report Photos"
+                                      photos={req.issue_photos ?? []}
+                                    />
+                                  </div>
+                                )}
+
                                 {req.repair_notes && (
                                   <div className="sm:col-span-3 rounded-lg border border-slate-200 bg-white p-3">
                                     <dt className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
@@ -461,6 +472,15 @@ export function RequesterDashboardPage() {
                                     <dd className="mt-1 whitespace-pre-wrap text-slate-800">
                                       {req.repair_notes}
                                     </dd>
+                                  </div>
+                                )}
+
+                                {(req.completion_photos?.length ?? 0) > 0 && (
+                                  <div className="sm:col-span-3">
+                                    <PhotoGallery
+                                      title="Completion Proof Photos"
+                                      photos={req.completion_photos ?? []}
+                                    />
                                   </div>
                                 )}
 

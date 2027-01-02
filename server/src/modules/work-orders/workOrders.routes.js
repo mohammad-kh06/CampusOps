@@ -1,6 +1,10 @@
 const express = require("express");
 const pool = require("../../config/db");
 const { authenticate, authorize } = require("../../middleware/auth");
+const {
+  uploadPhotos,
+  deleteUploadedFiles,
+} = require("../../middleware/upload");
 
 const router = express.Router();
 
@@ -23,6 +27,122 @@ const ALLOWED_STEP_TYPES = new Set([
   "SAFETY_CHECK",
   "OTHER",
 ]);
+
+function validateWorkOrderId(req, res, next) {
+  if (!UUID_REGEX.test(req.params.id)) {
+    return res.status(400).json({ error: "Invalid work order ID." });
+  }
+  return next();
+}
+
+function parseCaptions(rawCaptions, count) {
+  if (count === 0 || rawCaptions === undefined || rawCaptions === null) {
+    return [];
+  }
+
+  let list = [];
+  if (Array.isArray(rawCaptions)) {
+    list = rawCaptions;
+  } else if (typeof rawCaptions === "string") {
+    const trimmed = rawCaptions.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [trimmed];
+      }
+    } else {
+      list = [trimmed];
+    }
+  }
+
+  return Array.from({ length: count }, (_, idx) => {
+    const val = list[idx];
+    if (typeof val !== "string") return null;
+    const cleaned = val.trim().slice(0, 250);
+    return cleaned.length > 0 ? cleaned : null;
+  });
+}
+
+async function fetchPhotosForWorkOrders(woRows) {
+  const issueByReq = new Map();
+  const completionByWo = new Map();
+
+  if (!woRows || woRows.length === 0) {
+    return { issueByReq, completionByWo };
+  }
+
+  const requestIds = [
+    ...new Set(woRows.map((row) => row.request_id).filter(Boolean)),
+  ];
+  const workOrderIds = [
+    ...new Set(woRows.map((row) => row.work_order_id).filter(Boolean)),
+  ];
+
+  const queries = [];
+
+  if (requestIds.length > 0) {
+    queries.push(
+      pool
+        .query(
+          `SELECT
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at
+           FROM photo_evidence
+           WHERE request_id = ANY($1::uuid[])
+             AND stage = 'ISSUE_REPORT'
+           ORDER BY captured_at ASC`,
+          [requestIds],
+        )
+        .then((res) => {
+          for (const p of res.rows) {
+            const list = issueByReq.get(p.request_id) || [];
+            list.push({ ...p, url: `/api/photos/${p.photo_id}` });
+            issueByReq.set(p.request_id, list);
+          }
+        }),
+    );
+  }
+
+  if (workOrderIds.length > 0) {
+    queries.push(
+      pool
+        .query(
+          `SELECT
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at
+           FROM photo_evidence
+           WHERE work_order_id = ANY($1::uuid[])
+             AND stage = 'COMPLETION_PROOF'
+           ORDER BY captured_at ASC`,
+          [workOrderIds],
+        )
+        .then((res) => {
+          for (const p of res.rows) {
+            const list = completionByWo.get(p.work_order_id) || [];
+            list.push({ ...p, url: `/api/photos/${p.photo_id}` });
+            completionByWo.set(p.work_order_id, list);
+          }
+        }),
+    );
+  }
+
+  await Promise.all(queries);
+  return { issueByReq, completionByWo };
+}
 
 // GET /api/work-orders/technicians - active technicians with current workload
 router.get(
@@ -134,7 +254,7 @@ router.get(
   },
 );
 
-// GET /api/work-orders/mine - technician profile and assigned work orders with steps & parts
+// GET /api/work-orders/mine - technician profile and assigned work orders with steps, parts & photos
 router.get("/mine", authenticate, authorize("TECHNICIAN"), async (req, res) => {
   try {
     const [techRes, woRes] = await Promise.all([
@@ -197,10 +317,12 @@ router.get("/mine", authenticate, authorize("TECHNICIAN"), async (req, res) => {
     const woRows = woRes.rows;
     const stepsByWo = new Map();
     const partsByWo = new Map();
+    let issueByReq = new Map();
+    let completionByWo = new Map();
 
     if (woRows.length > 0) {
       const woIds = woRows.map((row) => row.work_order_id);
-      const [stepsRes, usageRes] = await Promise.all([
+      const [stepsRes, usageRes, photoMaps] = await Promise.all([
         pool.query(
           `SELECT
                step_id,
@@ -231,7 +353,11 @@ router.get("/mine", authenticate, authorize("TECHNICIAN"), async (req, res) => {
              ORDER BY pu.updated_at DESC`,
           [woIds],
         ),
+        fetchPhotosForWorkOrders(woRows),
       ]);
+
+      issueByReq = photoMaps.issueByReq;
+      completionByWo = photoMaps.completionByWo;
 
       for (const step of stepsRes.rows) {
         const list = stepsByWo.get(step.work_order_id) || [];
@@ -250,6 +376,8 @@ router.get("/mine", authenticate, authorize("TECHNICIAN"), async (req, res) => {
       ...wo,
       task_steps: stepsByWo.get(wo.work_order_id) || [],
       part_usage: partsByWo.get(wo.work_order_id) || [],
+      issue_photos: issueByReq.get(wo.request_id) || [],
+      completion_photos: completionByWo.get(wo.work_order_id) || [],
     }));
 
     return res.json({
@@ -369,7 +497,17 @@ router.get(
         params,
       );
 
-      return res.json({ work_orders: result.rows });
+      const { issueByReq, completionByWo } = await fetchPhotosForWorkOrders(
+        result.rows,
+      );
+
+      const workOrders = result.rows.map((wo) => ({
+        ...wo,
+        issue_photos: issueByReq.get(wo.request_id) || [],
+        completion_photos: completionByWo.get(wo.work_order_id) || [],
+      }));
+
+      return res.json({ work_orders: workOrders });
     } catch (err) {
       console.error("Failed to list work orders:", err.message);
       return res.status(500).json({ error: "Internal server error." });
@@ -1218,25 +1356,28 @@ router.post(
   },
 );
 
-// POST /api/work-orders/:id/complete - submit work order for verification (IN_PROGRESS -> PENDING_VERIFICATION)
+// POST /api/work-orders/:id/complete - submit work order for verification (JSON or multipart/form-data with optional proof photos)
 router.post(
   "/:id/complete",
   authenticate,
   authorize("TECHNICIAN"),
+  validateWorkOrderId,
+  uploadPhotos("photos", 5),
   async (req, res) => {
     const { id } = req.params;
-    const { repair_notes: rawNotes } = req.body || {};
+    let client = null;
+    let committed = false;
 
-    if (!UUID_REGEX.test(id)) {
-      return res.status(400).json({ error: "Invalid work order ID." });
-    }
-
-    if (rawNotes !== undefined && typeof rawNotes !== "string") {
-      return res.status(400).json({ error: "Repair notes must be a string." });
-    }
-
-    const client = await pool.connect();
     try {
+      const { repair_notes: rawNotes, captions: rawCaptions } = req.body || {};
+
+      if (rawNotes !== undefined && typeof rawNotes !== "string") {
+        return res
+          .status(400)
+          .json({ error: "Repair notes must be a string." });
+      }
+
+      client = await pool.connect();
       await client.query("BEGIN");
 
       const existingRes = await client.query(
@@ -1305,24 +1446,67 @@ router.post(
         [existing.request_id],
       );
 
+      const files = Array.isArray(req.files) ? req.files : [];
+      const captions = parseCaptions(rawCaptions, files.length);
+      const insertedPhotos = [];
+
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const photoRes = await client.query(
+          `INSERT INTO photo_evidence
+             (request_id, work_order_id, stage, storage_key, mime_type, file_size_bytes, caption)
+           VALUES (NULL, $1, 'COMPLETION_PROOF', $2, $3, $4, $5)
+           RETURNING
+             photo_id,
+             request_id,
+             work_order_id,
+             stage,
+             mime_type,
+             file_size_bytes,
+             caption,
+             captured_at`,
+          [
+            id,
+            file.filename,
+            String(file.mimetype || "").toLowerCase(),
+            file.size,
+            captions[i] || null,
+          ],
+        );
+        const photo = photoRes.rows[0];
+        insertedPhotos.push({ ...photo, url: `/api/photos/${photo.photo_id}` });
+      }
+
       await client.query(
         `INSERT INTO audit_logs (actor_id, action, entity_type, record_id, details)
          VALUES ($1, 'WORK_ORDER_COMPLETED', 'WORK_ORDER', $2, $3::jsonb)`,
         [
           req.user.user_id,
           id,
-          JSON.stringify({ work_order_code: existing.work_order_code }),
+          JSON.stringify({
+            work_order_code: existing.work_order_code,
+            completion_photo_count: insertedPhotos.length,
+          }),
         ],
       );
 
       await client.query("COMMIT");
-      return res.json({ work_order: updateRes.rows[0] });
+      committed = true;
+      return res.json({
+        work_order: {
+          ...updateRes.rows[0],
+          completion_photos: insertedPhotos,
+        },
+      });
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       console.error("Failed to complete work order:", err.message);
       return res.status(500).json({ error: "Internal server error." });
     } finally {
-      client.release();
+      if (client) client.release();
+      if (!committed) deleteUploadedFiles(req.files);
     }
   },
 );

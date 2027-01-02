@@ -8,6 +8,7 @@ const requestsRoutes = require("./modules/requests/requests.routes");
 const workOrdersRoutes = require("./modules/work-orders/workOrders.routes");
 const managerRoutes = require("./modules/manager/manager.routes");
 const adminRoutes = require("./modules/admin/admin.routes");
+const photosRoutes = require("./modules/photos/photos.routes");
 const { startEscalationTimer } = require("./jobs/escalationTimer");
 
 const app = express();
@@ -21,12 +22,14 @@ app.use("/api/requests", requestsRoutes);
 app.use("/api/work-orders", workOrdersRoutes);
 app.use("/api/manager", managerRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/photos", photosRoutes);
 
 app.get("/", (req, res) => {
   res.json({
     message: "CampusOps API is running. Visit /api/health for status.",
   });
 });
+
 // Health check (also verifies PostgreSQL connectivity without exposing secrets)
 app.get("/api/health", async (req, res) => {
   try {

@@ -1,3 +1,4 @@
+import type { PhotoEvidence } from "./photos";
 import type { UrgencyLevel } from "./requests";
 import type { WorkOrderStatus } from "./workOrders";
 
@@ -67,6 +68,8 @@ export interface TechnicianWorkOrder {
   completed_at: string | null;
   task_steps: TaskStep[];
   part_usage: PartUsage[];
+  issue_photos?: PhotoEvidence[];
+  completion_photos?: PhotoEvidence[];
 }
 
 export interface TechnicianDashboardResponse {
