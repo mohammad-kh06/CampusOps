@@ -85,6 +85,21 @@ export function WorkOrderExecutionPanel({
   const canStart = workOrder.status === "ASSIGNED";
   const isInProgress = workOrder.status === "IN_PROGRESS";
 
+  const incompleteSteps = workOrder.task_steps.filter(
+    (step) => !step.completion_status,
+  );
+  const completedStepCount =
+    workOrder.task_steps.length - incompleteSteps.length;
+  const hasIncompleteSteps = incompleteSteps.length > 0;
+  const incompleteStepSummary = Array.from(
+    new Set(incompleteSteps.map((step) => TASK_STEP_LABELS[step.step_type])),
+  ).join(", ");
+
+  function getIncompleteStepsMessage(): string {
+    const count = incompleteSteps.length;
+    return `Complete ${count} remaining task ${count === 1 ? "step" : "steps"} (${incompleteStepSummary}) before submitting for verification.`;
+  }
+
   const selectedPart =
     spareParts.find((part) => part.part_id === selectedPartId) || null;
   const parsedQuantity = Number.parseInt(partQuantity, 10);
@@ -229,6 +244,11 @@ export function WorkOrderExecutionPanel({
   async function handleCompleteWorkOrder() {
     setError("");
     setNotice(null);
+
+    if (hasIncompleteSteps) {
+      setError(getIncompleteStepsMessage());
+      return;
+    }
 
     const trimmedNotes = notesDraft.trim();
     if (!trimmedNotes) {
@@ -459,6 +479,13 @@ export function WorkOrderExecutionPanel({
           />
         )}
 
+        {isInProgress && hasIncompleteSteps && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{getIncompleteStepsMessage()}</span>
+          </div>
+        )}
+
         {canEdit && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
@@ -474,8 +501,11 @@ export function WorkOrderExecutionPanel({
             {isInProgress && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || hasIncompleteSteps}
                 onClick={handleCompleteWorkOrder}
+                title={
+                  hasIncompleteSteps ? getIncompleteStepsMessage() : undefined
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <CheckCircle2 className="h-4 w-4" />
@@ -493,12 +523,15 @@ export function WorkOrderExecutionPanel({
           <h3 className="text-sm font-semibold text-slate-900">
             Task Checklist ({workOrder.task_steps.length})
           </h3>
-          <span className="text-xs text-slate-500">
-            {
-              workOrder.task_steps.filter((step) => step.completion_status)
-                .length
-            }{" "}
-            completed
+          <span className="flex items-center gap-2 text-xs text-slate-500">
+            <span>
+              {completedStepCount}/{workOrder.task_steps.length} completed
+            </span>
+            {hasIncompleteSteps && (
+              <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                {incompleteSteps.length} remaining
+              </span>
+            )}
           </span>
         </div>
 

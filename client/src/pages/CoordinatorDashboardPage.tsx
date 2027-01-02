@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   ClipboardList,
   RefreshCw,
@@ -11,6 +12,8 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { CoordinatorActionModal } from "../components/CoordinatorActionModal";
+import { PhotoGallery } from "../components/PhotoGallery";
+import { PortalHeader } from "../components/PortalHeader";
 import { useAuth } from "../context/auth-context";
 import { api } from "../lib/api";
 import {
@@ -33,7 +36,6 @@ import type {
   WorkOrder,
   WorkOrderStatus,
 } from "../types/workOrders";
-import { PortalHeader } from "../components/PortalHeader";
 
 type ActiveTab = "REQUESTS" | "WORK_ORDERS" | "TECHNICIANS";
 
@@ -77,6 +79,9 @@ export function CoordinatorDashboardPage() {
   const [urgencyFilter, setUrgencyFilter] = useState<string>("ALL");
   const [woStatusFilter, setWoStatusFilter] = useState<string>("ALL");
   const [expandedRequestId, setExpandedRequestId] = useState<string | null>(
+    null,
+  );
+  const [expandedWorkOrderId, setExpandedWorkOrderId] = useState<string | null>(
     null,
   );
 
@@ -429,6 +434,9 @@ export function CoordinatorDashboardPage() {
                         "SUBMITTED",
                         "REVIEWED",
                       ].includes(req.status);
+                      const photoCount =
+                        (req.issue_photos?.length ?? 0) +
+                        (req.completion_photos?.length ?? 0);
 
                       return (
                         <Fragment key={req.request_id}>
@@ -455,6 +463,12 @@ export function CoordinatorDashboardPage() {
                               <p className="text-xs text-slate-500">
                                 {req.requester_name}
                               </p>
+                              {photoCount > 0 && (
+                                <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                  <Camera className="h-3 w-3" />
+                                  {photoCount}
+                                </span>
+                              )}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                               <p>
@@ -570,6 +584,22 @@ export function CoordinatorDashboardPage() {
                                       {req.requester_email}
                                     </dd>
                                   </div>
+                                  {(req.issue_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Issue Report Photos"
+                                        photos={req.issue_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
+                                  {(req.completion_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Completion Proof Photos"
+                                        photos={req.completion_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
                                   {req.rejection_reason && (
                                     <div className="sm:col-span-3 rounded-lg border border-red-200 bg-red-50 p-3">
                                       <dt className="text-xs font-medium uppercase tracking-wide text-red-700">
@@ -621,86 +651,182 @@ export function CoordinatorDashboardPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {visibleWorkOrders.map((wo) => {
+                      const isExpanded =
+                        expandedWorkOrderId === wo.work_order_id;
                       const canAssign = ["OPEN", "ASSIGNED"].includes(
                         wo.status,
                       );
+                      const photoCount =
+                        (wo.issue_photos?.length ?? 0) +
+                        (wo.completion_photos?.length ?? 0);
 
                       return (
-                        <tr
-                          key={wo.work_order_id}
-                          className="hover:bg-slate-50"
-                        >
-                          <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                            <p>{wo.work_order_code}</p>
-                            <p className="text-xs font-normal text-slate-500">
-                              {formatAmmanDateTime(wo.created_at)}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-slate-900">
-                              {wo.request_code}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {wo.issue_type}
-                            </p>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-slate-700">
-                            <p>
-                              {wo.building_code} - Room {wo.room_number}
-                            </p>
-                            {wo.asset_name && (
-                              <p className="text-xs text-slate-500">
-                                {wo.asset_name}
+                        <Fragment key={wo.work_order_id}>
+                          <tr
+                            onClick={() =>
+                              setExpandedWorkOrderId((prev) =>
+                                prev === wo.work_order_id
+                                  ? null
+                                  : wo.work_order_id,
+                              )
+                            }
+                            className="cursor-pointer hover:bg-slate-50"
+                          >
+                            <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+                              <p>{wo.work_order_code}</p>
+                              <p className="text-xs font-normal text-slate-500">
+                                {formatAmmanDateTime(wo.created_at)}
                               </p>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${URGENCY_STYLES[wo.urgency_level]}`}
-                            >
-                              {URGENCY_LABELS[wo.urgency_level]}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${WORK_ORDER_STATUS_STYLES[wo.status]}`}
-                            >
-                              {WORK_ORDER_STATUS_LABELS[wo.status]}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-slate-700">
-                            {wo.technician_name || (
-                              <span className="text-slate-400">Unassigned</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                            {wo.due_date
-                              ? formatAmmanDateTime(wo.due_date)
-                              : "No due date"}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            {canAssign ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSuccessMessage("");
-                                  setModalAction({
-                                    type: "ASSIGN",
-                                    workOrder: wo,
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            </td>
+                            <td className="px-4 py-3">
+                              <p className="font-medium text-slate-900">
+                                {wo.request_code}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {wo.issue_type}
+                              </p>
+                              {photoCount > 0 && (
+                                <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                  <Camera className="h-3 w-3" />
+                                  {photoCount}
+                                </span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-slate-700">
+                              <p>
+                                {wo.building_code} - Room {wo.room_number}
+                              </p>
+                              {wo.asset_name && (
+                                <p className="text-xs text-slate-500">
+                                  {wo.asset_name}
+                                </p>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3">
+                              <span
+                                className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${URGENCY_STYLES[wo.urgency_level]}`}
                               >
-                                <UserPlus className="h-3.5 w-3.5" />
-                                {wo.technician_id ? "Reassign" : "Assign"}
-                              </button>
-                            ) : (
-                              <span className="text-xs text-slate-400">
-                                Locked
+                                {URGENCY_LABELS[wo.urgency_level]}
                               </span>
-                            )}
-                          </td>
-                        </tr>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3">
+                              <span
+                                className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${WORK_ORDER_STATUS_STYLES[wo.status]}`}
+                              >
+                                {WORK_ORDER_STATUS_LABELS[wo.status]}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-slate-700">
+                              {wo.technician_name || (
+                                <span className="text-slate-400">
+                                  Unassigned
+                                </span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                              {wo.due_date
+                                ? formatAmmanDateTime(wo.due_date)
+                                : "No due date"}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-4 py-3 text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {canAssign ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSuccessMessage("");
+                                    setModalAction({
+                                      type: "ASSIGN",
+                                      workOrder: wo,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  <UserPlus className="h-3.5 w-3.5" />
+                                  {wo.technician_id ? "Reassign" : "Assign"}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-400">
+                                  Locked
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-slate-50">
+                              <td colSpan={8} className="px-4 py-4">
+                                <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+                                  <div className="sm:col-span-2">
+                                    <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Issue Description
+                                    </dt>
+                                    <dd className="mt-1 whitespace-pre-wrap text-slate-800">
+                                      {wo.description}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Coordinator
+                                    </dt>
+                                    <dd className="mt-1 text-slate-800">
+                                      {wo.coordinator_name}
+                                    </dd>
+                                    <dt className="mt-3 text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Last Updated
+                                    </dt>
+                                    <dd className="mt-1 text-slate-700 tabular-nums">
+                                      {formatAmmanDateTime(wo.updated_at)}
+                                    </dd>
+                                  </div>
+
+                                  {(wo.issue_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Issue Report Photos"
+                                        photos={wo.issue_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
+
+                                  {wo.repair_notes && (
+                                    <div className="sm:col-span-3 rounded-lg border border-slate-200 bg-white p-3">
+                                      <dt className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+                                        <span>
+                                          Technician Repair Notes
+                                          {wo.technician_name
+                                            ? ` · ${wo.technician_name}`
+                                            : ""}
+                                        </span>
+                                        {wo.completed_at && (
+                                          <span className="font-normal normal-case tabular-nums">
+                                            {formatAmmanDateTime(
+                                              wo.completed_at,
+                                            )}
+                                          </span>
+                                        )}
+                                      </dt>
+                                      <dd className="mt-1 whitespace-pre-wrap text-slate-800">
+                                        {wo.repair_notes}
+                                      </dd>
+                                    </div>
+                                  )}
+
+                                  {(wo.completion_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Completion Proof Photos"
+                                        photos={wo.completion_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
+                                </dl>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       );
                     })}
                   </tbody>

@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import {
+  ArrowRight,
+  Bell,
   Camera,
   CheckCircle2,
   Plus,
@@ -11,6 +13,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { PhotoGallery } from "../components/PhotoGallery";
 import { PortalHeader } from "../components/PortalHeader";
+import { RequestStatusTimeline } from "../components/RequestStatusTimeline";
 import { ServiceRequestForm } from "../components/ServiceRequestForm";
 import { VerifyRepairModal } from "../components/VerifyRepairModal";
 import { useAuth } from "../context/auth-context";
@@ -41,14 +44,148 @@ const STATUS_FILTER_OPTIONS: RequestStatus[] = [
   "REJECTED",
 ];
 
+type StatusSnapshotMap = Record<string, RequestStatus>;
+
+interface StatusChangeNotice {
+  request_id: string;
+  request_code: string;
+  issue_type: string;
+  previous_status: RequestStatus;
+  current_status: RequestStatus;
+  updated_at: string;
+}
+
+function getUserScope(email: string): string {
+  return email.trim().toLowerCase() || "default";
+}
+
+function getSnapshotStorageKey(email: string): string {
+  return `campusops:request-status-snapshot:${getUserScope(email)}`;
+}
+
+function getDraftStorageKey(email: string): string {
+  return `campusops:service-request-draft:${getUserScope(email)}`;
+}
+
+function hasSavedRequestDraft(email: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(getDraftStorageKey(email));
+    if (!raw) return false;
+    const parsed: unknown = JSON.parse(raw);
+    return Boolean(
+      parsed && typeof parsed === "object" && !Array.isArray(parsed),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readStatusSnapshot(email: string): StatusSnapshotMap | null {
+  try {
+    const raw = window.localStorage.getItem(getSnapshotStorageKey(email));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+
+    const result: StatusSnapshotMap = {};
+    for (const [id, status] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      if (
+        typeof status === "string" &&
+        (STATUS_FILTER_OPTIONS as string[]).includes(status)
+      ) {
+        result[id] = status as RequestStatus;
+      }
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function writeStatusSnapshot(email: string, snapshot: StatusSnapshotMap): void {
+  try {
+    window.localStorage.setItem(
+      getSnapshotStorageKey(email),
+      JSON.stringify(snapshot),
+    );
+  } catch {
+    // Ignore storage access errors (e.g., restricted browsing mode)
+  }
+}
+
+function saveFullStatusSnapshot(
+  email: string,
+  requests: ServiceRequest[],
+): void {
+  const snapshot: StatusSnapshotMap = {};
+  for (const req of requests) {
+    snapshot[req.request_id] = req.status;
+  }
+  writeStatusSnapshot(email, snapshot);
+}
+
+function reconcileStatusChanges(
+  email: string,
+  requests: ServiceRequest[],
+  selfUpdatedRequestId?: string | null,
+): StatusChangeNotice[] {
+  const stored = readStatusSnapshot(email);
+
+  if (!stored) {
+    saveFullStatusSnapshot(email, requests);
+    return [];
+  }
+
+  const nextBaseline: StatusSnapshotMap = { ...stored };
+  const changes: StatusChangeNotice[] = [];
+  let baselineChanged = false;
+
+  for (const req of requests) {
+    const prevStatus = stored[req.request_id];
+
+    if (!prevStatus || req.request_id === selfUpdatedRequestId) {
+      if (nextBaseline[req.request_id] !== req.status) {
+        nextBaseline[req.request_id] = req.status;
+        baselineChanged = true;
+      }
+      continue;
+    }
+
+    if (prevStatus !== req.status) {
+      changes.push({
+        request_id: req.request_id,
+        request_code: req.request_code,
+        issue_type: req.issue_type,
+        previous_status: prevStatus,
+        current_status: req.status,
+        updated_at: req.updated_at,
+      });
+    }
+  }
+
+  if (baselineChanged) {
+    writeStatusSnapshot(email, nextBaseline);
+  }
+
+  changes.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  return changes;
+}
+
 export function RequesterDashboardPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const userEmail = user?.email ?? "";
 
   const [buildings, setBuildings] = useState<Building[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
+  const [statusChanges, setStatusChanges] = useState<StatusChangeNotice[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -62,6 +199,7 @@ export function RequesterDashboardPage() {
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
+    if (!userEmail) return;
     let active = true;
 
     Promise.all([
@@ -74,6 +212,9 @@ export function RequesterDashboardPage() {
         setRooms(locationsRes.data.rooms);
         setAssets(locationsRes.data.assets);
         setRequests(requestsRes.data.requests);
+        setStatusChanges(
+          reconcileStatusChanges(userEmail, requestsRes.data.requests),
+        );
       })
       .catch(() => {
         if (!active) return;
@@ -87,9 +228,11 @@ export function RequesterDashboardPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [userEmail]);
 
-  async function refreshAll() {
+  async function refreshAll(options?: {
+    selfUpdatedRequestId?: string | null;
+  }) {
     setRefreshing(true);
     setError("");
     try {
@@ -101,6 +244,15 @@ export function RequesterDashboardPage() {
       setRooms(locationsRes.data.rooms);
       setAssets(locationsRes.data.assets);
       setRequests(requestsRes.data.requests);
+      if (userEmail) {
+        setStatusChanges(
+          reconcileStatusChanges(
+            userEmail,
+            requestsRes.data.requests,
+            options?.selfUpdatedRequestId,
+          ),
+        );
+      }
     } catch {
       setError("Unable to refresh data. Please try again.");
     } finally {
@@ -116,9 +268,27 @@ export function RequesterDashboardPage() {
   }
 
   async function handleVerifySuccess(message: string) {
+    const verifiedRequestId = verifyTarget?.request_id ?? null;
     setVerifyTarget(null);
     setSuccessMessage(message);
-    await refreshAll();
+    await refreshAll({ selfUpdatedRequestId: verifiedRequestId });
+  }
+
+  function handleDismissStatusChanges() {
+    if (userEmail) {
+      saveFullStatusSnapshot(userEmail, requests);
+    }
+    setStatusChanges([]);
+  }
+
+  function handleFocusChangedRequest(requestId: string) {
+    setStatusFilter("ALL");
+    setExpandedId(requestId);
+    window.setTimeout(() => {
+      document
+        .getElementById(`request-row-${requestId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 50);
   }
 
   async function handleLogout() {
@@ -130,6 +300,8 @@ export function RequesterDashboardPage() {
   if (!user) {
     return null;
   }
+
+  const hasSavedDraft = !showForm && hasSavedRequestDraft(user.email);
 
   const visibleRequests =
     statusFilter === "ALL"
@@ -209,6 +381,67 @@ export function RequesterDashboardPage() {
           </div>
         </div>
 
+        {statusChanges.length > 0 && (
+          <section
+            aria-label="Status updates"
+            className="rounded-xl border border-sky-200 bg-sky-50 p-4"
+          >
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-sky-900">
+                <Bell className="h-4 w-4 shrink-0 text-sky-700" />
+                <span>
+                  {statusChanges.length === 1
+                    ? "1 request status updated since your last visit"
+                    : `${statusChanges.length} request statuses updated since your last visit`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissStatusChanges}
+                className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100"
+              >
+                <X className="h-3.5 w-3.5" />
+                Mark as seen
+              </button>
+            </div>
+
+            <ul className="space-y-2">
+              {statusChanges.map((change) => (
+                <li key={change.request_id}>
+                  <button
+                    type="button"
+                    onClick={() => handleFocusChangedRequest(change.request_id)}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-white px-3 py-2 text-left text-sm transition hover:border-sky-300 hover:bg-sky-50/40"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-slate-900">
+                        {change.request_code}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {change.issue_type}
+                      </span>
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_STYLES[change.previous_status]}`}
+                      >
+                        {STATUS_LABELS[change.previous_status]}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_STYLES[change.current_status]}`}
+                      >
+                        {STATUS_LABELS[change.current_status]}
+                      </span>
+                    </div>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {formatAmmanDateTime(change.updated_at)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         {successMessage && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
             <span>{successMessage}</span>
@@ -231,7 +464,7 @@ export function RequesterDashboardPage() {
             <span>{error}</span>
             <button
               type="button"
-              onClick={refreshAll}
+              onClick={() => refreshAll()}
               className="rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
             >
               Retry
@@ -261,7 +494,7 @@ export function RequesterDashboardPage() {
 
             <button
               type="button"
-              onClick={refreshAll}
+              onClick={() => refreshAll()}
               disabled={refreshing || loading}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
@@ -283,6 +516,11 @@ export function RequesterDashboardPage() {
                 <>
                   <X className="h-4 w-4" />
                   Close Form
+                </>
+              ) : hasSavedDraft ? (
+                <>
+                  <RotateCcw className="h-4 w-4" />
+                  Resume Draft
                 </>
               ) : (
                 <>
@@ -326,8 +564,8 @@ export function RequesterDashboardPage() {
                     <th className="px-4 py-3">Location</th>
                     <th className="px-4 py-3">Urgency</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
-                    <th className="px-4 py-3">Submitted (Amman)</th>
+                    <th className="px-4 py-3">Actions</th>
+                    <th className="px-4 py-3 text-right">Submitted (Amman)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -342,6 +580,7 @@ export function RequesterDashboardPage() {
                     return (
                       <Fragment key={req.request_id}>
                         <tr
+                          id={`request-row-${req.request_id}`}
                           onClick={() =>
                             setExpandedId((prev) =>
                               prev === req.request_id ? null : req.request_id,
@@ -419,138 +658,142 @@ export function RequesterDashboardPage() {
                         {isExpanded && (
                           <tr className="bg-slate-50">
                             <td colSpan={7} className="px-4 py-4">
-                              <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
-                                <div className="sm:col-span-2">
-                                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                                    Full Description
-                                  </dt>
-                                  <dd className="mt-1 whitespace-pre-wrap text-slate-800">
-                                    {req.description}
-                                  </dd>
-                                </div>
-                                <div>
-                                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                                    Preferred Contact
-                                  </dt>
-                                  <dd className="mt-1 text-slate-800">
-                                    {req.preferred_contact}
-                                  </dd>
-                                  <dt className="mt-3 text-xs font-medium uppercase tracking-wide text-slate-500">
-                                    Last Updated
-                                  </dt>
-                                  <dd className="mt-1 text-slate-700 tabular-nums">
-                                    {formatAmmanDateTime(req.updated_at)}
-                                  </dd>
-                                </div>
+                              <div className="space-y-4">
+                                <RequestStatusTimeline request={req} />
 
-                                {(req.issue_photos?.length ?? 0) > 0 && (
-                                  <div className="sm:col-span-3">
-                                    <PhotoGallery
-                                      title="Issue Report Photos"
-                                      photos={req.issue_photos ?? []}
-                                    />
-                                  </div>
-                                )}
-
-                                {req.repair_notes && (
-                                  <div className="sm:col-span-3 rounded-lg border border-slate-200 bg-white p-3">
-                                    <dt className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
-                                      <span>
-                                        Technician Repair Notes
-                                        {req.technician_name
-                                          ? ` · ${req.technician_name}`
-                                          : ""}
-                                      </span>
-                                      {req.completed_at && (
-                                        <span className="font-normal normal-case tabular-nums">
-                                          {formatAmmanDateTime(
-                                            req.completed_at,
-                                          )}
-                                        </span>
-                                      )}
+                                <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+                                  <div className="sm:col-span-2">
+                                    <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Full Description
                                     </dt>
                                     <dd className="mt-1 whitespace-pre-wrap text-slate-800">
-                                      {req.repair_notes}
+                                      {req.description}
                                     </dd>
                                   </div>
-                                )}
-
-                                {(req.completion_photos?.length ?? 0) > 0 && (
-                                  <div className="sm:col-span-3">
-                                    <PhotoGallery
-                                      title="Completion Proof Photos"
-                                      photos={req.completion_photos ?? []}
-                                    />
+                                  <div>
+                                    <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Preferred Contact
+                                    </dt>
+                                    <dd className="mt-1 text-slate-800">
+                                      {req.preferred_contact}
+                                    </dd>
+                                    <dt className="mt-3 text-xs font-medium uppercase tracking-wide text-slate-500">
+                                      Last Updated
+                                    </dt>
+                                    <dd className="mt-1 text-slate-700 tabular-nums">
+                                      {formatAmmanDateTime(req.updated_at)}
+                                    </dd>
                                   </div>
-                                )}
 
-                                {req.feedback_id && (
-                                  <div
-                                    className={`sm:col-span-3 rounded-lg border p-3 ${
-                                      req.feedback_confirmed
-                                        ? "border-emerald-200 bg-emerald-50"
-                                        : "border-amber-200 bg-amber-50"
-                                    }`}
-                                  >
-                                    <dt
-                                      className={`flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide ${
+                                  {(req.issue_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Issue Report Photos"
+                                        photos={req.issue_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
+
+                                  {req.repair_notes && (
+                                    <div className="sm:col-span-3 rounded-lg border border-slate-200 bg-white p-3">
+                                      <dt className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+                                        <span>
+                                          Technician Repair Notes
+                                          {req.technician_name
+                                            ? ` · ${req.technician_name}`
+                                            : ""}
+                                        </span>
+                                        {req.completed_at && (
+                                          <span className="font-normal normal-case tabular-nums">
+                                            {formatAmmanDateTime(
+                                              req.completed_at,
+                                            )}
+                                          </span>
+                                        )}
+                                      </dt>
+                                      <dd className="mt-1 whitespace-pre-wrap text-slate-800">
+                                        {req.repair_notes}
+                                      </dd>
+                                    </div>
+                                  )}
+
+                                  {(req.completion_photos?.length ?? 0) > 0 && (
+                                    <div className="sm:col-span-3">
+                                      <PhotoGallery
+                                        title="Completion Proof Photos"
+                                        photos={req.completion_photos ?? []}
+                                      />
+                                    </div>
+                                  )}
+
+                                  {req.feedback_id && (
+                                    <div
+                                      className={`sm:col-span-3 rounded-lg border p-3 ${
                                         req.feedback_confirmed
-                                          ? "text-emerald-800"
-                                          : "text-amber-900"
+                                          ? "border-emerald-200 bg-emerald-50"
+                                          : "border-amber-200 bg-amber-50"
                                       }`}
                                     >
-                                      <span className="inline-flex items-center gap-1.5">
-                                        {req.feedback_confirmed ? (
-                                          <>
-                                            <CheckCircle2 className="h-3.5 w-3.5" />
-                                            Verified & Closed
-                                          </>
-                                        ) : (
-                                          <>
-                                            <RotateCcw className="h-3.5 w-3.5" />
-                                            Reopened for Follow-up
-                                          </>
-                                        )}
-                                      </span>
-                                      {req.feedback_submitted_at && (
-                                        <span className="font-normal normal-case tabular-nums">
-                                          {formatAmmanDateTime(
-                                            req.feedback_submitted_at,
-                                          )}
-                                        </span>
-                                      )}
-                                    </dt>
-                                    {req.feedback_rating !== null && (
-                                      <dd className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-emerald-800">
-                                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                                        {req.feedback_rating}/5
-                                      </dd>
-                                    )}
-                                    {req.feedback_comment && (
-                                      <dd
-                                        className={`mt-1 whitespace-pre-wrap ${
+                                      <dt
+                                        className={`flex flex-wrap items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide ${
                                           req.feedback_confirmed
-                                            ? "text-emerald-900"
-                                            : "text-amber-950"
+                                            ? "text-emerald-800"
+                                            : "text-amber-900"
                                         }`}
                                       >
-                                        {req.feedback_comment}
-                                      </dd>
-                                    )}
-                                  </div>
-                                )}
+                                        <span className="inline-flex items-center gap-1.5">
+                                          {req.feedback_confirmed ? (
+                                            <>
+                                              <CheckCircle2 className="h-3.5 w-3.5" />
+                                              Verified & Closed
+                                            </>
+                                          ) : (
+                                            <>
+                                              <RotateCcw className="h-3.5 w-3.5" />
+                                              Reopened for Follow-up
+                                            </>
+                                          )}
+                                        </span>
+                                        {req.feedback_submitted_at && (
+                                          <span className="font-normal normal-case tabular-nums">
+                                            {formatAmmanDateTime(
+                                              req.feedback_submitted_at,
+                                            )}
+                                          </span>
+                                        )}
+                                      </dt>
+                                      {req.feedback_rating !== null && (
+                                        <dd className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-emerald-800">
+                                          <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                                          {req.feedback_rating}/5
+                                        </dd>
+                                      )}
+                                      {req.feedback_comment && (
+                                        <dd
+                                          className={`mt-1 whitespace-pre-wrap ${
+                                            req.feedback_confirmed
+                                              ? "text-emerald-900"
+                                              : "text-amber-950"
+                                          }`}
+                                        >
+                                          {req.feedback_comment}
+                                        </dd>
+                                      )}
+                                    </div>
+                                  )}
 
-                                {req.rejection_reason && (
-                                  <div className="sm:col-span-3 rounded-lg border border-rose-200 bg-rose-50 p-3">
-                                    <dt className="text-xs font-medium uppercase tracking-wide text-rose-700">
-                                      Rejection Reason
-                                    </dt>
-                                    <dd className="mt-1 text-rose-800">
-                                      {req.rejection_reason}
-                                    </dd>
-                                  </div>
-                                )}
-                              </dl>
+                                  {req.rejection_reason && (
+                                    <div className="sm:col-span-3 rounded-lg border border-rose-200 bg-rose-50 p-3">
+                                      <dt className="text-xs font-medium uppercase tracking-wide text-rose-700">
+                                        Rejection Reason
+                                      </dt>
+                                      <dd className="mt-1 text-rose-800">
+                                        {req.rejection_reason}
+                                      </dd>
+                                    </div>
+                                  )}
+                                </dl>
+                              </div>
                             </td>
                           </tr>
                         )}

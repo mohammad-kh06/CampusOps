@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import axios from "axios";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, RotateCcw, Save, Trash2 } from "lucide-react";
 import { PhotoUploadInput } from "./PhotoUploadInput";
 import { api } from "../lib/api";
 import { revokePendingPhotos } from "../types/photos";
 import type { PendingPhoto } from "../types/photos";
-import { ISSUE_TYPE_OPTIONS, URGENCY_LABELS } from "../types/requests";
+import {
+  formatAmmanDateTime,
+  ISSUE_TYPE_OPTIONS,
+  URGENCY_LABELS,
+} from "../types/requests";
 import type {
   Asset,
   Building,
@@ -24,12 +28,148 @@ interface ServiceRequestFormProps {
   onCancel: () => void;
 }
 
+interface DraftFields {
+  buildingId: string;
+  roomId: string;
+  assetId: string;
+  issueType: string;
+  urgencyLevel: UrgencyLevel;
+  preferredContact: string;
+  description: string;
+}
+
+interface ServiceRequestDraft extends DraftFields {
+  savedAt: string;
+}
+
 const URGENCY_OPTIONS: UrgencyLevel[] = [
   "LOW",
   "MEDIUM",
   "HIGH",
   "SAFETY_CRITICAL",
 ];
+
+function getDraftStorageKey(defaultContact: string): string {
+  const scope = defaultContact.trim().toLowerCase() || "default";
+  return `campusops:service-request-draft:${scope}`;
+}
+
+function buildDraftFields(
+  buildingId: string,
+  roomId: string,
+  assetId: string,
+  issueType: string,
+  urgencyLevel: UrgencyLevel,
+  preferredContact: string,
+  description: string,
+): DraftFields {
+  return {
+    buildingId,
+    roomId,
+    assetId,
+    issueType,
+    urgencyLevel,
+    preferredContact,
+    description,
+  };
+}
+
+function isUrgencyLevel(value: unknown): value is UrgencyLevel {
+  return (
+    typeof value === "string" && (URGENCY_OPTIONS as string[]).includes(value)
+  );
+}
+
+function isIssueType(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    (ISSUE_TYPE_OPTIONS as readonly string[]).includes(value)
+  );
+}
+
+function isMeaningfulDraft(
+  fields: DraftFields,
+  defaultContact: string,
+): boolean {
+  return (
+    fields.buildingId !== "" ||
+    fields.roomId !== "" ||
+    fields.assetId !== "" ||
+    fields.description.trim() !== "" ||
+    fields.issueType !== ISSUE_TYPE_OPTIONS[0] ||
+    fields.urgencyLevel !== "MEDIUM" ||
+    fields.preferredContact.trim() !== defaultContact.trim()
+  );
+}
+
+function clearRequestDraft(storageKey: string): void {
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage access errors (e.g., restricted browsing mode)
+  }
+}
+
+function saveRequestDraft(
+  storageKey: string,
+  fields: DraftFields,
+): string | null {
+  const savedAt = new Date().toISOString();
+  const draft: ServiceRequestDraft = { ...fields, savedAt };
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(draft));
+    return savedAt;
+  } catch {
+    return null;
+  }
+}
+
+function readRequestDraft(
+  storageKey: string,
+  defaultContact: string,
+): ServiceRequestDraft | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      clearRequestDraft(storageKey);
+      return null;
+    }
+
+    const record = parsed as Record<string, unknown>;
+    const fields = buildDraftFields(
+      typeof record.buildingId === "string" ? record.buildingId : "",
+      typeof record.roomId === "string" ? record.roomId : "",
+      typeof record.assetId === "string" ? record.assetId : "",
+      isIssueType(record.issueType) ? record.issueType : ISSUE_TYPE_OPTIONS[0],
+      isUrgencyLevel(record.urgencyLevel) ? record.urgencyLevel : "MEDIUM",
+      typeof record.preferredContact === "string"
+        ? record.preferredContact.slice(0, 120)
+        : defaultContact,
+      typeof record.description === "string"
+        ? record.description.slice(0, 2000)
+        : "",
+    );
+
+    if (!isMeaningfulDraft(fields, defaultContact)) {
+      clearRequestDraft(storageKey);
+      return null;
+    }
+
+    const savedAt =
+      typeof record.savedAt === "string" &&
+      !Number.isNaN(Date.parse(record.savedAt))
+        ? record.savedAt
+        : new Date().toISOString();
+
+    return { ...fields, savedAt };
+  } catch {
+    clearRequestDraft(storageKey);
+    return null;
+  }
+}
 
 export function ServiceRequestForm({
   buildings,
@@ -39,18 +179,48 @@ export function ServiceRequestForm({
   onCreated,
   onCancel,
 }: ServiceRequestFormProps) {
-  const [buildingId, setBuildingId] = useState("");
-  const [roomId, setRoomId] = useState("");
-  const [assetId, setAssetId] = useState("");
-  const [issueType, setIssueType] = useState<string>(ISSUE_TYPE_OPTIONS[0]);
-  const [urgencyLevel, setUrgencyLevel] = useState<UrgencyLevel>("MEDIUM");
-  const [preferredContact, setPreferredContact] = useState(defaultContact);
-  const [description, setDescription] = useState("");
+  const storageKey = getDraftStorageKey(defaultContact);
+  const [initialDraft] = useState<ServiceRequestDraft | null>(() =>
+    readRequestDraft(storageKey, defaultContact),
+  );
+
+  const [buildingId, setBuildingId] = useState(initialDraft?.buildingId ?? "");
+  const [roomId, setRoomId] = useState(initialDraft?.roomId ?? "");
+  const [assetId, setAssetId] = useState(initialDraft?.assetId ?? "");
+  const [issueType, setIssueType] = useState<string>(
+    initialDraft?.issueType ?? ISSUE_TYPE_OPTIONS[0],
+  );
+  const [urgencyLevel, setUrgencyLevel] = useState<UrgencyLevel>(
+    initialDraft?.urgencyLevel ?? "MEDIUM",
+  );
+  const [preferredContact, setPreferredContact] = useState(
+    initialDraft?.preferredContact ?? defaultContact,
+  );
+  const [description, setDescription] = useState(
+    initialDraft?.description ?? "",
+  );
   const [photos, setPhotos] = useState<PendingPhoto[]>([]);
+  const [draftRestored, setDraftRestored] = useState(initialDraft !== null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(
+    initialDraft?.savedAt ?? null,
+  );
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const photosRef = useRef<PendingPhoto[]>([]);
+  const lastSavedSnapshotRef = useRef<string>(
+    JSON.stringify(
+      buildDraftFields(
+        initialDraft?.buildingId ?? "",
+        initialDraft?.roomId ?? "",
+        initialDraft?.assetId ?? "",
+        initialDraft?.issueType ?? ISSUE_TYPE_OPTIONS[0],
+        initialDraft?.urgencyLevel ?? "MEDIUM",
+        initialDraft?.preferredContact ?? defaultContact,
+        initialDraft?.description ?? "",
+      ),
+    ),
+  );
 
   useEffect(() => {
     photosRef.current = photos;
@@ -61,6 +231,53 @@ export function ServiceRequestForm({
       revokePendingPhotos(photosRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const fields = buildDraftFields(
+      buildingId,
+      roomId,
+      assetId,
+      issueType,
+      urgencyLevel,
+      preferredContact,
+      description,
+    );
+    const snapshot = JSON.stringify(fields);
+
+    if (snapshot === lastSavedSnapshotRef.current) {
+      return;
+    }
+
+    lastSavedSnapshotRef.current = snapshot;
+
+    let savedTimestamp: string | null = null;
+    if (isMeaningfulDraft(fields, defaultContact)) {
+      savedTimestamp = saveRequestDraft(storageKey, fields);
+    } else {
+      clearRequestDraft(storageKey);
+    }
+
+    const timer = window.setTimeout(() => {
+      setLastSavedAt(savedTimestamp);
+      if (!savedTimestamp) {
+        setDraftRestored(false);
+      }
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    buildingId,
+    roomId,
+    assetId,
+    issueType,
+    urgencyLevel,
+    preferredContact,
+    description,
+    defaultContact,
+    storageKey,
+  ]);
 
   const filteredRooms = rooms.filter((room) => room.building_id === buildingId);
   const filteredAssets = assets.filter((asset) => asset.room_id === roomId);
@@ -76,14 +293,64 @@ export function ServiceRequestForm({
     setAssetId("");
   }
 
+  function resetDraftTracking() {
+    clearRequestDraft(storageKey);
+    lastSavedSnapshotRef.current = JSON.stringify(
+      buildDraftFields(
+        "",
+        "",
+        "",
+        ISSUE_TYPE_OPTIONS[0],
+        "MEDIUM",
+        defaultContact,
+        "",
+      ),
+    );
+  }
+
+  function handleDiscardDraft() {
+    resetDraftTracking();
+    setBuildingId("");
+    setRoomId("");
+    setAssetId("");
+    setIssueType(ISSUE_TYPE_OPTIONS[0]);
+    setUrgencyLevel("MEDIUM");
+    setPreferredContact(defaultContact);
+    setDescription("");
+    revokePendingPhotos(photosRef.current);
+    photosRef.current = [];
+    setPhotos([]);
+    setDraftRestored(false);
+    setLastSavedAt(null);
+    setError("");
+  }
+
+  function handleCancel() {
+    resetDraftTracking();
+    revokePendingPhotos(photosRef.current);
+    photosRef.current = [];
+    onCancel();
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
 
-    if (!roomId) {
-      setError("Please select a building and room.");
+    const roomExists =
+      rooms.length === 0 ||
+      filteredRooms.some((room) => room.room_id === roomId);
+
+    if (!roomId || !roomExists) {
+      setError("Please select a valid building and room.");
       return;
     }
+
+    const safeAssetId =
+      assetId &&
+      (assets.length === 0 ||
+        filteredAssets.some((asset) => asset.asset_id === assetId))
+        ? assetId
+        : "";
 
     const trimmedDescription = description.trim();
     const trimmedContact = preferredContact.trim();
@@ -95,8 +362,8 @@ export function ServiceRequestForm({
       if (photos.length > 0) {
         const formData = new FormData();
         formData.append("room_id", roomId);
-        if (assetId) {
-          formData.append("asset_id", assetId);
+        if (safeAssetId) {
+          formData.append("asset_id", safeAssetId);
         }
         formData.append("issue_type", issueType);
         formData.append("description", trimmedDescription);
@@ -120,7 +387,7 @@ export function ServiceRequestForm({
       } else {
         const payload: CreateRequestPayload = {
           room_id: roomId,
-          asset_id: assetId || null,
+          asset_id: safeAssetId || null,
           issue_type: issueType,
           description: trimmedDescription,
           preferred_contact: trimmedContact,
@@ -134,9 +401,12 @@ export function ServiceRequestForm({
         requestCode = res.data.request.request_code;
       }
 
+      resetDraftTracking();
       revokePendingPhotos(photos);
       photosRef.current = [];
       setPhotos([]);
+      setDraftRestored(false);
+      setLastSavedAt(null);
       await onCreated(requestCode);
     } catch (err) {
       if (axios.isAxiosError(err)) {
@@ -170,12 +440,36 @@ export function ServiceRequestForm({
         </div>
         <button
           type="button"
-          onClick={onCancel}
-          className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          onClick={handleCancel}
+          disabled={submitting}
+          className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
         >
           Cancel
         </button>
       </div>
+
+      {draftRestored && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-sm text-sky-900">
+          <div className="flex items-start gap-2">
+            <RotateCcw className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
+            <span>
+              <span className="font-medium">Draft restored</span>
+              {lastSavedAt ? ` (${formatAmmanDateTime(lastSavedAt)})` : ""}.
+              Photos aren&apos;t saved offline and must be re-attached if
+              needed.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleDiscardDraft}
+            disabled={submitting}
+            className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Discard draft
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
@@ -374,7 +668,15 @@ export function ServiceRequestForm({
         </div>
       )}
 
-      <div className="mt-5 flex justify-end">
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-slate-500">
+          {lastSavedAt && !draftRestored && (
+            <span className="inline-flex items-center gap-1.5">
+              <Save className="h-3.5 w-3.5" />
+              Draft saved locally · {formatAmmanDateTime(lastSavedAt)}
+            </span>
+          )}
+        </div>
         <button
           type="submit"
           disabled={submitting}
